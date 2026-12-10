@@ -1,0 +1,41 @@
+# pyproject.toml — configuracion de las herramientas de desarrollo.
+#
+# No declara el proyecto como paquete instalable a proposito: EmpatIA corre
+# como scripts sueltos desde la raiz del repo (python pipeline.py, etc.) y
+# cambiar eso ahora obligaria a tocar los imports de los 40 archivos. Este
+# archivo existe solo para que ruff, mypy y pytest tengan donde leer su
+# configuracion en vez de pasarles flags a mano cada vez.
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# El codigo viejo todavia no pasa ruff. Se va a ir limpiando de a poco; por
+# ahora el CI solo lo corre sobre los archivos nuevos (ver .github/workflows).
+exclude = ["web", "evals/motor_v1", ".git"]
+
+[tool.ruff.lint]
+# E/W = estilo (PEP 8) · F = errores reales (variables sin usar, imports rotos)
+# I = ordena los imports · UP = sintaxis moderna · B = trampas comunes
+select = ["E", "W", "F", "I", "UP", "B"]
+ignore = [
+    "E501",  # largo de linea: lo maneja el formateador, no hace falta que falle
+]
+
+[tool.mypy]
+python_version = "3.11"
+# A PROPOSITO solo los archivos nuevos. Si apuntaramos mypy a todo el repo
+# tiraria cientos de errores del codigo viejo (todo son dict sueltos), nadie
+# los miraria, y la herramienta perderia sentido. Se van sumando archivos a
+# esta lista a medida que se van tipando.
+files = ["esquemas.py"]
+ignore_missing_imports = true   # no tenemos stubs de groq/cohere/supabase
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+# OJO: apunta a tests/unit, NO a tests/. Los tests viejos de tests/ son
+# scripts que ejecutan todo al importarse (no tienen guarda __main__), asi
+# que si pytest los importara los correria solos — y test_ranking.py llega a
+# parchear semantic_match.explain_match. Se corren aparte, a mano o en el CI.
+testpaths = ["tests/unit"]
+python_files = ["test_*.py"]
+addopts = "-q"

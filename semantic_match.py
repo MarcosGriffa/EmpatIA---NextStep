@@ -20,13 +20,16 @@ por usuario, así que el costo total sigue siendo de centavos.
 
 from __future__ import annotations
 
-import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from dotenv import load_dotenv
 from groq import Groq
+
+# Contratos de datos (ver esquemas.py). Agregado el 08/12/2026: la salida
+# del LLM se valida antes de salir de este modulo.
+from esquemas import ESTADISTICAS, Veredicto, VeredictoInvalido, parsear_veredicto
 
 load_dotenv()
 
@@ -195,56 +198,105 @@ def _extra_proveedor() -> dict:
     return {"extra_body": {"provider": {"order": [prov], "allow_fallbacks": True}}}
 
 
+def _pedir_veredicto_al_llm(client, mensajes: list[dict]) -> str:
+    """Una llamada a la etapa 2. Esta separada de explain_match para poder
+    repetirla en el reintento sin duplicar toda la configuracion del modelo."""
+    resp = client.chat.completions.create(
+        model=EXPLAIN_MODEL,
+        messages=mensajes,
+        temperature=EXPLAIN_TEMPERATURE,
+        reasoning_effort=EXPLAIN_REASONING_EFFORT,
+        **_extra_proveedor(),
+        response_format={"type": "json_object"},
+    )
+    return resp.choices[0].message.content.strip()
+
+
 def explain_match(cv_text: str, job: dict) -> dict:
     """
-    Etapa 2: el LLM lee CV + oferta y devuelve score + explicación real.
-    Se llama solo sobre las ofertas finalistas (después del prefiltro de embeddings).
+    Etapa 2: el LLM lee CV + oferta y devuelve score + explicacion real.
+    Se llama solo sobre las ofertas finalistas (despues del prefiltro de embeddings).
+
+    Desde el 08/12/2026 la respuesta pasa por el contrato de esquemas.Veredicto
+    antes de salir de aca. Si no cumple, se reintenta UNA vez diciendole al
+    modelo que campo fallo; si vuelve a fallar, se devuelve el veredicto de
+    respaldo (score de la etapa 1). Nada malformado sale de esta funcion.
+
+    Devuelve un dict, no un Veredicto, A PROPOSITO: todo lo que consume esto
+    --api/, pipeline.py, evals/-- trabaja con diccionarios, y cambiar eso ahora
+    seria tocar medio repo sin necesidad. La validacion ocurre en la frontera
+    (aca) y lo que sale ya esta garantizado. Cuando migremos a Pydantic AI, el
+    objeto va a viajar entero.
     """
     client = _get_client()
 
     job_desc = job.get("description") or job.get("title", "")
     user_content = (
         f"CV:\n{cv_text[:3000]}\n\n"
-        f"OFERTA:\nTítulo: {job.get('title', '')}\n"
+        f"OFERTA:\nTitulo: {job.get('title', '')}\n"
         f"Empresa: {job.get('company', '')}\n"
-        f"Descripción: {job_desc[:1500]}"
+        f"Descripcion: {job_desc[:1500]}"
     )
+    mensajes = [
+        {"role": "system", "content": EXPLAIN_SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
 
-    resp = client.chat.completions.create(
-        model=EXPLAIN_MODEL,
-        messages=[
-            {"role": "system", "content": EXPLAIN_SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
-        ],
-        temperature=EXPLAIN_TEMPERATURE,
-        reasoning_effort=EXPLAIN_REASONING_EFFORT,
-        **_extra_proveedor(),
-        response_format={"type": "json_object"},
-    )
+    ESTADISTICAS["llamadas"] += 1
 
-    raw = resp.choices[0].message.content.strip()
+    # --- Primer intento ----------------------------------------------------
+    crudo = _pedir_veredicto_al_llm(client, mensajes)
     try:
-        result = json.loads(raw)
-    except json.JSONDecodeError:
-        result = {
-            "score": int(job.get("similarity", 0) * 100),
-            "matches": [],
-            "gaps": [],
-            "explicacion": "No se pudo generar explicación detallada (error del modelo).",
-        }
-    return result
+        veredicto = parsear_veredicto(crudo)
+        ESTADISTICAS["validos_primer_intento"] += 1
+        return veredicto.model_dump()
+    except VeredictoInvalido as fallo:
+        primera_falla = fallo
+        titulo = (job.get("title") or "")[:40]
+        print(f"    [validacion] respuesta invalida en '{titulo}': {fallo.motivo}")
+
+    # --- Reintento ---------------------------------------------------------
+    # Le devolvemos al modelo su propia respuesta mas el detalle de que estuvo
+    # mal. Es una llamada extra y cuesta tokens, por eso queda contada: si
+    # dentro de un mes "recuperados_con_reintento" es casi cero, lo sacamos.
+    mensajes_reintento = mensajes + [
+        {"role": "assistant", "content": crudo},
+        {"role": "user", "content": primera_falla.instruccion},
+    ]
+    try:
+        crudo_2 = _pedir_veredicto_al_llm(client, mensajes_reintento)
+        veredicto = parsear_veredicto(crudo_2)
+        ESTADISTICAS["recuperados_con_reintento"] += 1
+        return veredicto.model_dump()
+    except VeredictoInvalido as fallo:
+        print(f"    [validacion] el reintento tampoco cumplio: {fallo.motivo}")
+    except Exception as e:  # noqa: BLE001 -- falla de red o de la API
+        print(f"    [validacion] el reintento fallo por {type(e).__name__}")
+
+    # --- Respaldo ----------------------------------------------------------
+    ESTADISTICAS["fallback_tras_reintento"] += 1
+    return _veredicto_de_respaldo(job, "respuesta del modelo invalida")
 
 
 def _veredicto_de_respaldo(job: dict, motivo: str) -> dict:
-    """Si el LLM falla para UNA oferta (límite de Groq, timeout), la búsqueda
-    sigue: esa oferta queda con el score de la etapa 1 y una aclaración."""
-    return {
-        "score": int(job.get("similarity", 0) * 100),
-        "matches": [],
-        "gaps": [],
-        "explicacion": f"No se pudo generar la explicación ({motivo}).",
-        "llm_error": True,
-    }
+    """Si el LLM falla para UNA oferta (limite de Groq, timeout, respuesta
+    invalida), la busqueda sigue: esa oferta queda con el score de la etapa 1
+    y una aclaracion.
+
+    Pasa por el MISMO contrato que el veredicto normal, para que el resto del
+    codigo vea siempre la misma forma. El max/min de abajo es porque
+    similarity podria venir rara y el contrato exige 0-100: preferimos
+    recortar el numero antes que hacer fallar una busqueda entera por el
+    camino de error.
+    """
+    score_etapa_1 = max(0, min(100, int(job.get("similarity", 0) * 100)))
+    return Veredicto(
+        score=score_etapa_1,
+        matches=[],
+        gaps=[],
+        explicacion=f"No se pudo generar la explicacion ({motivo}).",
+        llm_error=True,
+    ).model_dump()
 
 
 # Fuentes cuyo listado no trae descripción y de las que se puede traer el

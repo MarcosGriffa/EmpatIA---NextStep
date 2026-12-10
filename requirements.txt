@@ -35,3 +35,8 @@ resend>=2.5
 # --- Legado (bot de Telegram, opcional) ---
 # cv_adapter.py (el viejo, hardcodeado al CV de Marcos vía Node.js) quedó
 # reemplazado por cv_tailor.py — ver README_FASE1.md.
+
+# --- Contratos de datos (esquemas.py) ---
+# Pydantic ya venia como dependencia indirecta de FastAPI, pero ahora lo
+# usamos directo para validar la salida del LLM, asi que se declara explicito.
+pydantic>=2.9

@@ -1,0 +1,50 @@
+# Corre los tests en cada push y en cada pull request.
+#
+# Por que: hasta ahora el unico workflow del repo era el de avisos semanales,
+# o sea que nada verificaba el codigo al subirlo. Este es ademas el lugar
+# donde, en el escalon 2, se va a colgar la corrida de evals: cuando exista
+# el dataset etiquetado, se agrega un paso que corra el examen y falle si la
+# precision baja del umbral.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch: {}
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Tests nuevos (pytest)
+        run: pytest
+
+      - name: Tests viejos (scripts sueltos)
+        # Se corren uno por uno porque no son pytest: son scripts que imprimen
+        # y devuelven codigo de salida. No necesitan claves de API.
+        run: |
+          python tests/test_geo.py
+          python tests/test_modality.py
+          python tests/test_ranking.py
+          python tests/test_redact.py
+
+      - name: Lint de los archivos nuevos
+        # Solo los archivos ya tipados/limpios. La lista crece a medida que
+        # se va ordenando el codigo viejo; asi el lint sirve desde el dia uno
+        # en vez de estar siempre en rojo.
+        run: ruff check esquemas.py tests/unit/
+
+      - name: Chequeo de tipos
+        run: mypy

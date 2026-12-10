@@ -1,0 +1,7 @@
+# Dependencias que SOLO hacen falta para desarrollar y para el CI.
+# No se instalan en el servidor de produccion (ver render.yaml, que usa
+# requirements.txt a secas).
+
+pytest>=8.3        # corre los tests de tests/unit/
+ruff>=0.8          # formato + errores obvios
+mypy>=1.13         # chequeo de tipos sobre los archivos ya tipados
