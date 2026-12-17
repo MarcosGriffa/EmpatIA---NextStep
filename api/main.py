@@ -93,7 +93,19 @@ def health():
 
 
 @app.post("/api/match")
-async def upload_and_match(
+# OJO: `def` y NO `async def`, a proposito (arreglado el 17/12/2026).
+#
+# Este endpoint corre run_full_pipeline(), que es sincronico y tarda 1-2
+# minutos (scraping + embeddings + LLM). FastAPI trata distinto a las dos:
+#   - `async def`: corre en el hilo del event loop, el mismo que atiende a
+#     TODOS los pedidos. Una llamada sincronica larga adentro lo congela: con
+#     un solo proceso de uvicorn (render.yaml), mientras una persona buscaba,
+#     el servidor no le contestaba a nadie mas, ni siquiera a /health.
+#   - `def`: FastAPI la manda sola a un pool de hilos aparte, y el event loop
+#     queda libre para el resto de los pedidos.
+# Como aca adentro no hay ningun `await`, `def` es lo correcto. UploadFile
+# funciona igual: file.file es un archivo comun que se lee de forma sincronica.
+def upload_and_match(
     file: UploadFile = File(...),
     zona: str = Form(""),
     user_id: str = Depends(get_verified_user_id),
