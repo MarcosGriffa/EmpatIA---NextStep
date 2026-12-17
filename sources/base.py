@@ -26,6 +26,10 @@ import re
 from abc import ABC, abstractmethod
 from datetime import datetime
 
+# esquemas.py vive en la raiz del repo, igual que el resto de los modulos
+# que importan los scrapers (todo corre con la raiz en sys.path).
+from esquemas import Oferta
+
 
 def now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -84,18 +88,27 @@ def normalize_job(
     url: str = "",
     posted_at: str = "",
 ) -> dict:
-    """Arma un dict de oferta con el esquema normalizado, rellenando lo que falte."""
-    return {
+    """Arma un dict de oferta con el esquema normalizado, rellenando lo que falte.
+
+    Desde el 17/12/2026 pasa por el contrato esquemas.Oferta: limpia espacios,
+    convierte None en "", deja la modalidad en uno de los 4 valores conocidos,
+    y garantiza que siempre esten todas las claves. Devuelve un dict (no el
+    objeto) para que el resto del repo no cambie -- ver el docstring de Oferta.
+    """
+    # model_validate (y no Oferta(...)) porque los valores todavia son
+    # "crudos": la modalidad puede venir con mayusculas o desconocida, y es
+    # el contrato el que la corrige.
+    return Oferta.model_validate({
         "source": source,
-        "title": (title or "").strip(),
-        "company": (company or "").strip(),
-        "location": (location or "").strip(),
-        "modality": (modality or "").strip().lower(),
-        "description": (description or "").strip(),
-        "url": (url or "").strip(),
-        "posted_at": (posted_at or "").strip(),
+        "title": title,
+        "company": company,
+        "location": location,
+        "modality": modality,
+        "description": description,
+        "url": url,
+        "posted_at": posted_at,
         "scraped_at": now_iso(),
-    }
+    }).model_dump()
 
 
 class JobSource(ABC):

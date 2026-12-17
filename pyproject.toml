@@ -27,7 +27,7 @@ python_version = "3.11"
 # tiraria cientos de errores del codigo viejo (todo son dict sueltos), nadie
 # los miraria, y la herramienta perderia sentido. Se van sumando archivos a
 # esta lista a medida que se van tipando.
-files = ["esquemas.py"]
+files = ["esquemas.py", "sources/base.py"]
 ignore_missing_imports = true   # no tenemos stubs de groq/cohere/supabase
 warn_unused_ignores = true
 

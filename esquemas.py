@@ -38,8 +38,9 @@ DECISIONES TOMADAS (08/12/2026)
 from __future__ import annotations
 
 import json
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 class Veredicto(BaseModel):
@@ -81,6 +82,82 @@ class Veredicto(BaseModel):
     # Se declara acá para que el veredicto de respaldo pase por el mismo
     # contrato y el resto del código vea siempre exactamente la misma forma.
     llm_error: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Oferta (escalon 1, 17/12/2026)
+# ---------------------------------------------------------------------------
+
+Modalidad = Literal["remoto", "hibrido", "presencial", ""]
+_MODALIDADES_VALIDAS = {"remoto", "hibrido", "presencial", ""}
+
+
+class Oferta(BaseModel):
+    """Una oferta de trabajo tal como sale de un scraper (sources/).
+
+    POR QUE ASI (decision del escalon 1, opcion A "contrato en la frontera"):
+    los 10 scrapers ya pasaban por normalize_job() en sources/base.py, que
+    armaba el dict a mano. Ahora normalize_job construye una Oferta y devuelve
+    .model_dump(): sale un dict comun, con la forma GARANTIZADA. No hubo que
+    tocar ningun scraper, y el resto del repo (pipeline, api, geo, storage,
+    mail) sigue recibiendo dicts como siempre.
+
+    Adentro del agente de matching (semantic_match.py) la oferta SI viaja
+    como objeto Oferta, tipada.
+
+    Estricto en la FORMA, tolerante en los VALORES: todas las claves existen
+    siempre y son texto, pero un valor raro (None, una modalidad que no
+    conocemos) se convierte en "" en vez de hacer fallar. Un scraper nunca
+    deberia tirar una oferta entera porque un campo vino vacio.
+
+    Los campos que se le agregan DESPUES (similarity, score, job_id,
+    proximity, factor_geo, score_final, applied...) no estan aca: los suman
+    otros modulos sobre el dict. extra="ignore" hace que validar un dict ya
+    enriquecido no falle por esas claves de mas.
+    """
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    source: str = ""        # "computrabajo" | "remoteok" | ...
+    title: str = ""
+    company: str = ""
+    location: str = ""      # ciudad/pais o "Remoto"
+    modality: Modalidad = ""
+    description: str = ""   # texto completo si esta disponible, si no un fragmento
+    url: str = ""
+    posted_at: str = ""     # fecha como texto, formato variable segun la fuente
+    scraped_at: str = ""    # cuando se obtuvo
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _none_a_texto_vacio(cls, v: object) -> object:
+        """None -> "". Muchos portales devuelven null en campos opcionales;
+        para el resto del codigo es lo mismo que "no hay dato"."""
+        return "" if v is None else v
+
+    @field_validator("modality", mode="before")
+    @classmethod
+    def _modalidad_conocida(cls, v: object) -> object:
+        """Pasa a minusculas y, si no es una de las 4 conocidas, la deja en ""
+        (= "no se sabe"; geo.py no penaliza cercania en ese caso)."""
+        texto = str(v or "").strip().lower()
+        return texto if texto in _MODALIDADES_VALIDAS else ""
+
+    def texto_para_el_modelo(self, max_descripcion: int | None = None) -> str:
+        """La oferta como texto, para mandarsela al LLM.
+
+        Si no hay descripcion se usa el titulo: es lo que hacia antes
+        `job.get("description") or job.get("title", "")`, ahora en un solo
+        lugar en vez de repetido por el codigo.
+        """
+        desc = self.description or self.title
+        if max_descripcion is not None:
+            desc = desc[:max_descripcion]
+        return (
+            f"Titulo: {self.title}\n"
+            f"Empresa: {self.company}\n"
+            f"Descripcion: {desc}"
+        )
 
 
 # ---------------------------------------------------------------------------
