@@ -33,6 +33,8 @@ METRICAS = [
     ("pct_delta_10_o_mas", "consistencia", "Repeticiones con 10+ pts de diferencia (%)", False),
     ("costo_por_busqueda_usd", "costo", "Costo por búsqueda (USD)", False),
     ("latencia_busqueda_ms_promedio", "costo", "Tiempo por búsqueda (ms)", False),
+    ("latencia_llm_ms_p95", "costo", "Latencia p95 por oferta (ms)", False),
+    ("requests_por_oferta", "costo", "Llamadas al modelo por oferta", False),
 ]
 
 

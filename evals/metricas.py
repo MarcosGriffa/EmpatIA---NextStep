@@ -319,6 +319,11 @@ def main():
     emb_por_busqueda = mean([f["tokens_embed"] for f in filas_cv]) * PRECIO_EMBED / 1e6 if filas_cv else 0
     costo_todo_llm = costo_llamada * n_of
     lat_llm = [r["latencia_ms"] for r in prod_calls if r.get("latencia_ms")]
+    # Desde el escalon 1 (17/12/2026): cuantas veces se le pregunta al modelo
+    # por oferta. 1,0 = una sola llamada; sube con reintentos y con tools. Las
+    # corridas viejas no tienen el dato y quedan en None.
+    reqs = [r["requests"] for r in prod_calls if r.get("requests")]
+    tools = [r.get("tool_calls") or 0 for r in prod_calls if r.get("requests")]
 
     resumen = {
         "meta": meta,
@@ -360,6 +365,8 @@ def main():
             "latencia_etapa1_ms_promedio": round(mean([f["latencia_etapa1_ms"] for f in filas_cv])) if filas_cv else None,
             "latencia_llm_ms_promedio": round(mean(lat_llm)) if lat_llm else None,
             "latencia_llm_ms_p95": p95(lat_llm),
+            "requests_por_oferta": round(mean(reqs), 2) if reqs else None,
+            "tool_calls_por_oferta": round(mean(tools), 2) if tools else None,
             "latencia_busqueda_ms_promedio": round(mean([f["latencia_etapa1_ms"] + f["latencia_etapa2_ms"] for f in filas_cv])) if filas_cv else None,
         },
         "por_cv": filas_cv,

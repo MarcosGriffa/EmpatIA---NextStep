@@ -169,13 +169,19 @@ def instrumentar(sm, medidor: Medidor):
             self.completions = self
 
         def create(self, **kw):
-            t0 = time.perf_counter()
+            # Solo se usa como RESPALDO, para motores que no informan su propio
+            # gasto (ej. --motor evals/motor_v1). El motor actual lo informa
+            # con semantic_match.uso_ultima_llamada() -- ver llamar_llm().
+            #
+            # Arreglado el 17/12/2026: antes cada llamada PISABA a la anterior,
+            # asi que cuando habia reintento se contaba una sola. Ahora suma.
             resp = self._real.chat.completions.create(**kw)
             u = getattr(resp, "usage", None)
+            ult = getattr(medidor.local, "ultima", None) or {}
             medidor.local.ultima = {
-                "latencia_ms": round((time.perf_counter() - t0) * 1000),
-                "tokens_in": getattr(u, "prompt_tokens", None),
-                "tokens_out": getattr(u, "completion_tokens", None),
+                "requests": ult.get("requests", 0) + 1,
+                "tokens_in": (ult.get("tokens_in") or 0) + (getattr(u, "prompt_tokens", 0) or 0),
+                "tokens_out": (ult.get("tokens_out") or 0) + (getattr(u, "completion_tokens", 0) or 0),
                 "modelo": kw.get("model"),
             }
             return resp
@@ -214,9 +220,17 @@ def llamar_llm(sm, medidor, cv_text, job, pausa) -> dict:
             t0 = time.perf_counter()
             res = sm.explain_match(cv_text, dict(job))
             lat = round((time.perf_counter() - t0) * 1000)
+            # Cuanto gasto esta oferta. Si el motor lo informa (desde el
+            # escalon 1 si), se usa eso: suma TODAS las llamadas al modelo,
+            # incluidos reintentos y tools, y no depende del cliente HTTP.
+            # Si no (motores viejos), queda lo que midio el proxy.
+            if hasattr(sm, "uso_ultima_llamada"):
+                uso = sm.uso_ultima_llamada()
+            else:
+                uso = medidor.local.ultima
             if pausa:
                 time.sleep(pausa)
-            return {**res, **{"latencia_ms": lat}, **medidor.local.ultima}
+            return {**res, **{"latencia_ms": lat}, **uso}
         except Exception as e:
             if "per day" in str(e).lower() or "tpd" in str(e).lower() or "rpd" in str(e).lower():
                 raise
@@ -373,6 +387,10 @@ def main():
                 "explicacion": res.get("explicacion", ""), "json_ok": json_ok,
                 "latencia_ms": res.get("latencia_ms"), "tokens_in": res.get("tokens_in"),
                 "tokens_out": res.get("tokens_out"), "modelo": res.get("modelo"),
+                # Desde el escalon 1: cuantas veces se le pregunto al modelo
+                # para esta oferta (1 = de una; 2 = hubo reintento; mas = tools)
+                "requests": res.get("requests"), "tool_calls": res.get("tool_calls"),
+                "tokens_razonamiento": res.get("tokens_razonamiento"),
             })
             hechas[0] += 1
             if hechas[0] % 10 == 0 or hechas[0] == len(pendientes):
@@ -404,6 +422,14 @@ def main():
             append_jsonl(f_t, {"cv_id": cv_id, "n_llamadas": len(items), "paralelo": workers,
                                "wall_ms": round((time.perf_counter() - t0) * 1000)})
 
+    # Cuantas respuestas salieron bien de una, cuantas se salvaron con el
+    # reintento y cuantas cayeron al respaldo (contadores de esquemas.py).
+    # Solo cubre las llamadas hechas en ESTA ejecucion del script.
+    try:
+        from esquemas import resumen_validacion
+        print(resumen_validacion())
+    except ImportError:
+        pass
     print("\nCorrida completa. Calculando métricas y armando el reporte...\n")
     import subprocess
     extra = ["--mock"] if args.mock else []

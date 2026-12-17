@@ -21,6 +21,7 @@ por usuario, así que el costo total sigue siendo de centavos.
 from __future__ import annotations
 
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -68,6 +69,60 @@ LLM_MAX_PARALLEL = int(os.getenv("LLM_MAX_PARALLEL", "6"))
 EXPLAIN_REASONING_EFFORT = os.getenv("EXPLAIN_REASONING_EFFORT", "low")
 
 _cohere_client = None
+
+
+# ---------------------------------------------------------------------------
+# Medicion de uso por oferta (paso 0 del escalon 1, 17/12/2026)
+# ---------------------------------------------------------------------------
+# Por que existe: hasta ahora evals/run_evals.py media el costo metiendose en
+# el cliente de Groq y guardando "la ultima llamada" de cada hilo. Eso tenia
+# dos problemas:
+#   1. Desde el escalon 0 contaba de menos: si habia reintento, la segunda
+#      llamada pisaba a la primera y solo se cobraba una.
+#   2. Al migrar a Pydantic AI ese cliente deja de usarse y el medidor iba a
+#      marcar cero -- justo cuando queremos comparar antes y despues.
+#
+# La solucion: que el propio motor anote cuanto gasto cada oferta, SUMANDO
+# todas las llamadas que hizo (primer intento + reintento, y mas adelante las
+# vueltas por tools). Quien mide (evals, logs) lo lee con
+# uso_ultima_llamada() sin importar que libreria hay por debajo.
+#
+# Es "por hilo" (threading.local) porque explain_many corre varias ofertas a
+# la vez: cada hilo tiene su propio contador y no se mezclan.
+_uso_hilo = threading.local()
+
+
+def _reiniciar_uso() -> None:
+    """Pone el contador del hilo en cero. Se llama al empezar cada oferta."""
+    _uso_hilo.uso = {
+        "requests": 0,             # cuantas veces se le pregunto al modelo
+        "tool_calls": 0,           # cuantas tools uso (hoy 0; existe para despues)
+        "tokens_in": 0,            # tokens de entrada, sumados entre requests
+        "tokens_out": 0,           # tokens de salida (INCLUYE los de razonamiento)
+        "tokens_razonamiento": 0,  # de los de salida, cuantos fueron "pensar"
+        "modelo": EXPLAIN_MODEL,
+    }
+
+
+def _sumar_uso(requests: int = 0, tool_calls: int = 0, tokens_in: int = 0,
+               tokens_out: int = 0, tokens_razonamiento: int = 0) -> None:
+    """Suma al contador del hilo lo que gasto una llamada."""
+    if not hasattr(_uso_hilo, "uso"):
+        _reiniciar_uso()
+    u = _uso_hilo.uso
+    u["requests"] += requests
+    u["tool_calls"] += tool_calls
+    u["tokens_in"] += tokens_in or 0
+    u["tokens_out"] += tokens_out or 0
+    u["tokens_razonamiento"] += tokens_razonamiento or 0
+
+
+def uso_ultima_llamada() -> dict:
+    """Lo que gasto la ultima oferta que proceso ESTE hilo (copia).
+
+    Pensado para evals/run_evals.py: llama a explain_match y justo despues,
+    en el mismo hilo, lee esto."""
+    return dict(getattr(_uso_hilo, "uso", {}) or {})
 
 
 def _get_cohere():
@@ -209,6 +264,17 @@ def _pedir_veredicto_al_llm(client, mensajes: list[dict]) -> str:
         **_extra_proveedor(),
         response_format={"type": "json_object"},
     )
+    # Anotamos el gasto de ESTA llamada. getattr con default porque no todos
+    # los proveedores mandan el desglose de razonamiento (y el modo --mock de
+    # evals tampoco).
+    u = getattr(resp, "usage", None)
+    detalle = getattr(u, "completion_tokens_details", None)
+    _sumar_uso(
+        requests=1,
+        tokens_in=getattr(u, "prompt_tokens", 0) or 0,
+        tokens_out=getattr(u, "completion_tokens", 0) or 0,
+        tokens_razonamiento=getattr(detalle, "reasoning_tokens", 0) or 0,
+    )
     return resp.choices[0].message.content.strip()
 
 
@@ -228,6 +294,7 @@ def explain_match(cv_text: str, job: dict) -> dict:
     (aca) y lo que sale ya esta garantizado. Cuando migremos a Pydantic AI, el
     objeto va a viajar entero.
     """
+    _reiniciar_uso()
     client = _get_client()
 
     job_desc = job.get("description") or job.get("title", "")
