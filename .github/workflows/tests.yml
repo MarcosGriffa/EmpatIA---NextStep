@@ -44,7 +44,7 @@ jobs:
         # Solo los archivos ya tipados/limpios. La lista crece a medida que
         # se va ordenando el codigo viejo; asi el lint sirve desde el dia uno
         # en vez de estar siempre en rojo.
-        run: ruff check esquemas.py sources/base.py tests/unit/
+        run: ruff check esquemas.py sources/base.py semantic_match.py tests/unit/
 
       - name: Chequeo de tipos
         run: mypy

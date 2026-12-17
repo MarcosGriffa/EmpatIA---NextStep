@@ -3,7 +3,8 @@ mock_apis.py — Clientes FALSOS de Cohere y Groq, para probar todo el
 circuito de evals sin gastar API ni necesitar el .env.
 
 Se usa el semantic_match.py REAL; lo único que se cambia son los clientes
-que devuelven _get_cohere() y _get_client(). Los números que salen en modo
+que devuelven _get_cohere() y _get_modelo() (este último desde el escalón 1:
+el LLM es un modelo de Pydantic AI, no un cliente de Groq). Los números que salen en modo
 mock NO dicen nada sobre NextStep: sirven para verificar que el runner,
 las métricas, el export a Power BI y el reporte HTML funcionan.
 """
@@ -67,10 +68,45 @@ class FakeGroq:
         )
 
 
+def modelo_simulado():
+    """El mismo LLM falso que FakeGroq, pero con la forma que espera Pydantic
+    AI: un FunctionModel que, en vez de llamar a una API, ejecuta una funcion
+    nuestra. La funcion arma la respuesta "llamando" a la herramienta
+    final_result con el veredicto como argumentos, que es exactamente lo que
+    hace el modelo real (ver semantic_match._AGENTE)."""
+    from pydantic_ai.messages import ModelResponse, ToolCallPart, UserPromptPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+    from pydantic_ai.usage import RequestUsage
+
+    falso = FakeGroq()
+
+    def responder(mensajes, info: AgentInfo) -> ModelResponse:
+        # El pedido del usuario (CV + oferta) es el ultimo UserPromptPart.
+        pedido = ""
+        for m in mensajes:
+            for parte in getattr(m, "parts", []):
+                if isinstance(parte, UserPromptPart) and isinstance(parte.content, str):
+                    pedido = parte.content
+        r = falso.create(model="mock", messages=[{"content": pedido}])
+        args = json.loads(r.choices[0].message.content)
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name=info.output_tools[0].name, args=args)],
+            usage=RequestUsage(input_tokens=r.usage.prompt_tokens,
+                               output_tokens=r.usage.completion_tokens),
+        )
+
+    return FunctionModel(responder)
+
+
 def semantic_match_simulado():
     import semantic_match as sm
 
-    cohere, groq = FakeCohere(), FakeGroq()
+    cohere = FakeCohere()
     sm._get_cohere = lambda: cohere
-    sm._get_client = lambda: groq
+    if hasattr(sm, "_get_modelo"):          # motor del escalon 1 en adelante
+        modelo = modelo_simulado()
+        sm._get_modelo = lambda: modelo
+    else:                                   # motores viejos (cliente de Groq)
+        groq = FakeGroq()
+        sm._get_client = lambda: groq
     return sm

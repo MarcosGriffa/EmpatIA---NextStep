@@ -13,6 +13,11 @@ modelo grande) lee el CV completo + la descripción completa de cada oferta
 finalista y genera una explicación real de por qué matchea o no — esto es
 lo que da "entendimiento", no solo cercanía de tema.
 
+Desde el 17/12/2026 (escalón 1) la etapa 2 es un agente de Pydantic AI: la
+librería se encarga de pedirle al modelo la estructura del veredicto,
+validarla y hacerlo corregir si no cumple. Ver la sección "Etapa 2 como
+agente" más abajo.
+
 Ver conversación de costos: la etapa 1 es prácticamente gratis y filtra
 las ofertas irrelevantes; la etapa 2 solo se aplica a un puñado de avisos
 por usuario, así que el costo total sigue siendo de centavos.
@@ -23,14 +28,32 @@ from __future__ import annotations
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from typing import cast
 
-import numpy as np
-from dotenv import load_dotenv
-from groq import Groq
+# Pydantic AI, al importarse, imprime un cartel de bienvenida y una vez por
+# dia consulta internet para ver si hay version nueva. En un servidor ninguna
+# de las dos cosas sirve (y la segunda es una conexion saliente que nadie
+# pidio), asi que se apagan ANTES del import. setdefault: si alguien las
+# quiere prender, lo puede hacer desde el entorno.
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
-# Contratos de datos (ver esquemas.py). Agregado el 08/12/2026: la salida
-# del LLM se valida antes de salir de este modulo.
-from esquemas import ESTADISTICAS, Veredicto, VeredictoInvalido, parsear_veredicto
+import numpy as np  # noqa: E402
+from dotenv import load_dotenv  # noqa: E402
+from pydantic_ai import Agent, ToolOutput  # noqa: E402
+from pydantic_ai.exceptions import UnexpectedModelBehavior  # noqa: E402
+from pydantic_ai.messages import (  # noqa: E402
+    RetryFeedbackPart,
+    RetryPromptPart,
+    ToolReturnPart,
+)
+from pydantic_ai.settings import ModelSettings  # noqa: E402
+from pydantic_ai.usage import RunUsage  # noqa: E402
+
+# Contratos de datos (ver esquemas.py). Veredicto desde el 08/12/2026 (la
+# salida del LLM se valida antes de salir de este modulo); Oferta desde el
+# 17/12/2026 (la entrada al agente viaja tipada).
+from esquemas import ESTADISTICAS, Oferta, Veredicto, VeredictoLLM  # noqa: E402
 
 load_dotenv()
 
@@ -186,31 +209,113 @@ def prefilter_by_embeddings(cv_text: str, jobs: list[dict], top_k: int = 30) -> 
     job_norms = job_vecs / (np.linalg.norm(job_vecs, axis=1, keepdims=True) + 1e-9)
     similarities = job_norms @ cv_norm
 
-    for job, sim in zip(jobs, similarities):
+    for job, sim in zip(jobs, similarities, strict=True):
         job["similarity"] = round(float(sim), 4)
 
     ranked = sorted(jobs, key=lambda j: j["similarity"], reverse=True)
     return ranked[:top_k]
 
 
-def _get_client():
-    """Cliente del LLM de la etapa 2. Por defecto Groq. Si en el .env está
-    LLM_BASE_URL, usa cualquier proveedor compatible con la API de OpenAI
-    (OpenRouter, DeepInfra, Together...) con LLM_API_KEY — el mismo modelo
-    open-source gpt-oss-120b se sirve en muchos lados. Se agregó el
-    16/10/2026 porque el plan pago de Groq no estaba disponible."""
+# ---------------------------------------------------------------------------
+# Etapa 2 como agente de Pydantic AI (escalon 1, 17/12/2026)
+# ---------------------------------------------------------------------------
+# QUE CAMBIO Y POR QUE
+# Hasta el escalon 0 la llamada se armaba a mano: lista de mensajes,
+# response_format json_object, json.loads, validar contra Veredicto, y si
+# fallaba, otra llamada con el error pegado. Pydantic AI hace todo eso solo:
+# le decis que la salida tiene que ser un VeredictoLLM y se encarga de pedir
+# el formato, validar la respuesta y, si no cumple, devolverle al modelo el
+# error exacto para que corrija.
+#
+# DECISIONES (elegidas por Marcos el 17/12/2026):
+#   - Forma de salida: ToolOutput (la que viene por defecto). El modelo
+#     "llama" a una herramienta final_result cuyos argumentos son el
+#     veredicto. Es la que mejor combina con las tools que vienen despues.
+#   - Reintentos: 1, igual que en el escalon 0. Si tras el reintento sigue
+#     mal, Pydantic AI levanta UnexpectedModelBehavior y caemos al respaldo.
+#   - Paralelismo: se mantiene ThreadPoolExecutor (ver explain_many). Cada
+#     hilo llama run_sync(). Un cambio por vez: si el numero de las evals
+#     cambia, sabemos que fue por la migracion y no por el async.
+#   - El texto que se le manda al modelo es IGUAL al de antes (mismos
+#     recortes de 3000 y 1500 caracteres). Lo unico que cambio del prompt es
+#     el final: ya no se le pide "devolve SOLO un JSON", porque ahora la
+#     estructura la pide Pydantic AI por su lado.
+
+def _crear_modelo():
+    """Arma el modelo de la etapa 2. Mismos dos caminos que tenia
+    _get_client() en el escalon 0:
+      - por defecto, Groq directo (GROQ_API_KEY);
+      - si en el .env esta LLM_BASE_URL, cualquier proveedor compatible con
+        la API de OpenAI (OpenRouter, DeepInfra...) con LLM_API_KEY. Se
+        agrego el 16/10/2026 porque el plan pago de Groq no estaba disponible.
+    Los imports van aca adentro para que importar semantic_match no cargue
+    las dos librerias si solo se usa una."""
     base_url = os.getenv("LLM_BASE_URL")
     if base_url:
-        from openai import OpenAI
+        from openai import AsyncOpenAI
+        from pydantic_ai.models.openai import OpenAIChatModel
+        from pydantic_ai.providers.openai import OpenAIProvider
 
         api_key = os.getenv("LLM_API_KEY")
         if not api_key:
             raise RuntimeError("Falta LLM_API_KEY en el .env (está LLM_BASE_URL).")
-        return OpenAI(base_url=base_url, api_key=api_key, max_retries=3)
+        # max_retries=3: reintentos de RED (un 502, un timeout), que es otra
+        # cosa que el reintento por respuesta invalida. Ya estaba asi.
+        cliente = AsyncOpenAI(base_url=base_url, api_key=api_key, max_retries=3)
+        return OpenAIChatModel(EXPLAIN_MODEL, provider=OpenAIProvider(openai_client=cliente))
+
+    from pydantic_ai.models.groq import GroqModel
+    from pydantic_ai.providers.groq import GroqProvider
+
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError("Falta GROQ_API_KEY en el .env.")
-    return Groq(api_key=api_key)
+    return GroqModel(EXPLAIN_MODEL, provider=GroqProvider(api_key=api_key))
+
+
+# El modelo se crea UNA vez por hilo (threading.local), no uno global.
+# Por que: Pydantic AI usa por debajo clientes HTTP asincronicos, y run_sync()
+# levanta su propio "event loop" en cada hilo. Un cliente asincronico queda
+# atado al loop donde se uso por primera vez; compartirlo entre hilos puede
+# dar errores raros ("Event loop is closed") que solo aparecen bajo carga.
+# Con uno por hilo eso no puede pasar, y como el pool tiene 6 hilos, son a lo
+# sumo 6 clientes: no cuesta nada.
+_modelo_hilo = threading.local()
+
+
+def _get_modelo():
+    """El modelo de este hilo (lo crea la primera vez). Los tests y el modo
+    --mock de evals reemplazan esta funcion por un modelo falso."""
+    modelo = getattr(_modelo_hilo, "modelo", None)
+    if modelo is None:
+        modelo = _modelo_hilo.modelo = _crear_modelo()
+    return modelo
+
+
+def _ajustes_del_modelo() -> ModelSettings:
+    """Temperatura, razonamiento y proveedor fijo. Los nombres de los ajustes
+    cambian segun el camino (Groq u OpenAI-compatible), pero el efecto es el
+    mismo que en el escalon 0."""
+    ajustes: dict = {"temperature": EXPLAIN_TEMPERATURE}
+    if os.getenv("LLM_BASE_URL"):
+        ajustes["openai_reasoning_effort"] = EXPLAIN_REASONING_EFFORT
+        ajustes.update(_extra_proveedor())  # agrega extra_body si hay LLM_PROVIDER
+    else:
+        ajustes["groq_reasoning_effort"] = EXPLAIN_REASONING_EFFORT
+    # "Framing announcement": con gpt-oss, Pydantic AI agrega por defecto un
+    # mensaje de sistema fijo (~690 caracteres, unos 150 tokens) que le
+    # explica al modelo como leer ciertas etiquetas. Lo hace porque gpt-oss
+    # sigue peor el prompt de sistema sin eso. En una charla de un solo turno
+    # como la nuestra probablemente no haga falta, pero sacarlo puede cambiar
+    # la calidad, asi que NO lo decidimos a ojo: queda el default de la
+    # libreria y se puede probar en evals con LLM_FRAMING=when_needed (solo
+    # lo agrega si hace falta, ej. en el reintento) o LLM_FRAMING=never.
+    framing = os.getenv("LLM_FRAMING")
+    if framing:
+        ajustes["framing_announcement"] = framing
+    # cast: los ajustes propios de cada proveedor (groq_*, openai_*) no estan
+    # en el tipo generico ModelSettings, pero Pydantic AI los acepta igual.
+    return cast(ModelSettings, ajustes)
 
 
 EXPLAIN_SYSTEM_PROMPT = """\
@@ -231,14 +336,11 @@ Criterios:
   60-84 mismo puesto con faltantes o un nivel de diferencia; 30-59 puesto
   relacionado o desajuste fuerte de nivel; 0-29 otro rubro.
 
-Devolvé ÚNICAMENTE un JSON con este esquema:
-{
-  "score": número entero 0-100 — qué tan buen match es,
-  "matches": ["2 a 4 razones concretas", "por las que sí matchea"],
-  "gaps": ["0 a 3 cosas", "que pide la oferta", "y no se ven en el CV"],
-  "explicacion": "1-2 frases en español, tono directo, explicando el veredicto"
-}
-Devolvé SOLO el JSON.
+Devolvé tu veredicto con estos campos:
+- score: número entero 0-100 — qué tan buen match es
+- matches: 2 a 4 razones concretas por las que sí matchea
+- gaps: 0 a 3 cosas que pide la oferta y no se ven en el CV
+- explicacion: 1-2 frases en español, tono directo, explicando el veredicto
 """
 
 
@@ -253,96 +355,129 @@ def _extra_proveedor() -> dict:
     return {"extra_body": {"provider": {"order": [prov], "allow_fallbacks": True}}}
 
 
-def _pedir_veredicto_al_llm(client, mensajes: list[dict]) -> str:
-    """Una llamada a la etapa 2. Esta separada de explain_match para poder
-    repetirla en el reintento sin duplicar toda la configuracion del modelo."""
-    resp = client.chat.completions.create(
-        model=EXPLAIN_MODEL,
-        messages=mensajes,
-        temperature=EXPLAIN_TEMPERATURE,
-        reasoning_effort=EXPLAIN_REASONING_EFFORT,
-        **_extra_proveedor(),
-        response_format={"type": "json_object"},
-    )
-    # Anotamos el gasto de ESTA llamada. getattr con default porque no todos
-    # los proveedores mandan el desglose de razonamiento (y el modo --mock de
-    # evals tampoco).
-    u = getattr(resp, "usage", None)
-    detalle = getattr(u, "completion_tokens_details", None)
+# El agente en si. Se crea una sola vez y SIN modelo: el modelo se le pasa
+# en cada corrida (ver explain_match), asi cada hilo usa el suyo y los tests
+# pueden poner uno falso.
+#   output_type=VeredictoLLM -> la forma que tiene que tener la respuesta.
+#     Es Veredicto SIN el campo llm_error: ese lo pone nuestro codigo, y si
+#     estuviera en el esquema el modelo lo veria y podria completarlo.
+#   retries -> 1 reintento por respuesta invalida (y 1 por tool, para cuando
+#     haya tools).
+#   ToolOutput(..., name="final_result") -> ToolOutput es el modo que ya es
+#     el default; se escribe explicito para dejar a la vista la decision y
+#     para fijar el nombre de la herramienta, que usa _contar_reintentos.
+#     El texto que ve el modelo al lado de la herramienta es el docstring de
+#     VeredictoLLM (ver el comentario en esquemas.py).
+_AGENTE: Agent[None, VeredictoLLM] = Agent(
+    output_type=ToolOutput(VeredictoLLM, name="final_result"),
+    instructions=EXPLAIN_SYSTEM_PROMPT,
+    retries={"output": 1, "tools": 1},
+    name="matcher",
+)
+
+
+def _armar_pedido(cv_text: str, oferta: Oferta) -> str:
+    """El texto que lee el modelo. Identico al del escalon 0 (mismos recortes)
+    para que la comparacion de evals mida la migracion y nada mas."""
+    return f"CV:\n{cv_text[:3000]}\n\nOFERTA:\n{oferta.texto_para_el_modelo(max_descripcion=1500)}"
+
+
+def _contar_reintentos(mensajes: list) -> int:
+    """Cuantas veces se le pidio al modelo que corrigiera su respuesta.
+
+    Pydantic AI deja registrada cada correccion en el historial de la
+    corrida, de tres formas posibles segun que fallo:
+      - llamo a final_result con datos invalidos -> la respuesta de esa tool
+        queda marcada como "retried" (ToolReturnPart);
+      - contesto texto suelto en vez de usar la tool -> RetryFeedbackPart
+        ("Please include your response in a tool call");
+      - otros casos de la libreria -> RetryPromptPart.
+    Contamos solo los de la SALIDA (final_result), no los de otras tools."""
+    n = 0
+    for mensaje in mensajes:
+        for parte in getattr(mensaje, "parts", []):
+            if isinstance(parte, RetryFeedbackPart):
+                n += 1
+            elif isinstance(parte, RetryPromptPart):
+                nombre = parte.tool_name or ""
+                if not nombre or nombre.startswith("final_result"):
+                    n += 1
+            elif (isinstance(parte, ToolReturnPart)
+                  and getattr(parte, "outcome", None) == "retried"
+                  and parte.tool_name.startswith("final_result")):
+                n += 1
+    return n
+
+
+def _volcar_uso(uso: RunUsage) -> None:
+    """Pasa el gasto que conto Pydantic AI a nuestro contador por oferta
+    (ver uso_ultima_llamada). RunUsage ya viene sumado entre todas las
+    llamadas de la corrida, reintentos incluidos."""
     _sumar_uso(
-        requests=1,
-        tokens_in=getattr(u, "prompt_tokens", 0) or 0,
-        tokens_out=getattr(u, "completion_tokens", 0) or 0,
-        tokens_razonamiento=getattr(detalle, "reasoning_tokens", 0) or 0,
+        requests=uso.requests,
+        tool_calls=uso.tool_calls,
+        tokens_in=uso.input_tokens,
+        tokens_out=uso.output_tokens,
+        tokens_razonamiento=getattr(uso, "output_reasoning_tokens", 0) or 0,
     )
-    return resp.choices[0].message.content.strip()
 
 
 def explain_match(cv_text: str, job: dict) -> dict:
     """
-    Etapa 2: el LLM lee CV + oferta y devuelve score + explicacion real.
+    Etapa 2: el agente lee CV + oferta y devuelve score + explicacion real.
     Se llama solo sobre las ofertas finalistas (despues del prefiltro de embeddings).
 
-    Desde el 08/12/2026 la respuesta pasa por el contrato de esquemas.Veredicto
-    antes de salir de aca. Si no cumple, se reintenta UNA vez diciendole al
-    modelo que campo fallo; si vuelve a fallar, se devuelve el veredicto de
-    respaldo (score de la etapa 1). Nada malformado sale de esta funcion.
+    Tres caminos posibles, y los tres se cuentan en ESTADISTICAS:
+      1. El modelo contesta bien de una            -> validos_primer_intento
+      2. Contesta mal, Pydantic AI le pide que
+         corrija y la segunda sale bien             -> recuperados_con_reintento
+      3. Sigue mal despues del reintento            -> fallback_tras_reintento
+         (veredicto de respaldo con el score de la etapa 1)
 
     Devuelve un dict, no un Veredicto, A PROPOSITO: todo lo que consume esto
-    --api/, pipeline.py, evals/-- trabaja con diccionarios, y cambiar eso ahora
-    seria tocar medio repo sin necesidad. La validacion ocurre en la frontera
-    (aca) y lo que sale ya esta garantizado. Cuando migremos a Pydantic AI, el
-    objeto va a viajar entero.
+    --api/, pipeline.py, evals/-- trabaja con diccionarios. La validacion
+    ocurre aca adentro y lo que sale ya esta garantizado.
+
+    Si falla la RED o la API (no la respuesta), la excepcion sube: la atrapa
+    explain_many y pone el veredicto de respaldo, igual que antes.
     """
     _reiniciar_uso()
-    client = _get_client()
-
-    job_desc = job.get("description") or job.get("title", "")
-    user_content = (
-        f"CV:\n{cv_text[:3000]}\n\n"
-        f"OFERTA:\nTitulo: {job.get('title', '')}\n"
-        f"Empresa: {job.get('company', '')}\n"
-        f"Descripcion: {job_desc[:1500]}"
-    )
-    mensajes = [
-        {"role": "system", "content": EXPLAIN_SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
-    ]
-
+    # La oferta entra al agente tipada. Los dicts que llegan ya pasaron por
+    # normalize_job (scrapers) o los arma evals; extra="ignore" tolera las
+    # claves que agrega el pipeline (similarity, etc.).
+    oferta = Oferta.model_validate(job)
     ESTADISTICAS["llamadas"] += 1
 
-    # --- Primer intento ----------------------------------------------------
-    crudo = _pedir_veredicto_al_llm(client, mensajes)
+    # Le pasamos un RunUsage vacio para que Pydantic AI lo vaya llenando: asi
+    # tenemos el gasto aunque la corrida termine en excepcion (si lo
+    # leyeramos de result.usage, en el camino 3 no habria result).
+    uso = RunUsage()
     try:
-        veredicto = parsear_veredicto(crudo)
-        ESTADISTICAS["validos_primer_intento"] += 1
-        return veredicto.model_dump()
-    except VeredictoInvalido as fallo:
-        primera_falla = fallo
-        titulo = (job.get("title") or "")[:40]
-        print(f"    [validacion] respuesta invalida en '{titulo}': {fallo.motivo}")
+        resultado = _AGENTE.run_sync(
+            _armar_pedido(cv_text, oferta),
+            model=_get_modelo(),
+            model_settings=_ajustes_del_modelo(),
+            usage=uso,
+        )
+    except UnexpectedModelBehavior as fallo:
+        # Camino 3: ni con la correccion cumplio el contrato.
+        _volcar_uso(uso)
+        ESTADISTICAS["fallback_tras_reintento"] += 1
+        print(f"    [validacion] '{oferta.title[:40]}': {fallo}")
+        return _veredicto_de_respaldo(job, "respuesta del modelo invalida")
+    except Exception:
+        _volcar_uso(uso)
+        raise
 
-    # --- Reintento ---------------------------------------------------------
-    # Le devolvemos al modelo su propia respuesta mas el detalle de que estuvo
-    # mal. Es una llamada extra y cuesta tokens, por eso queda contada: si
-    # dentro de un mes "recuperados_con_reintento" es casi cero, lo sacamos.
-    mensajes_reintento = mensajes + [
-        {"role": "assistant", "content": crudo},
-        {"role": "user", "content": primera_falla.instruccion},
-    ]
-    try:
-        crudo_2 = _pedir_veredicto_al_llm(client, mensajes_reintento)
-        veredicto = parsear_veredicto(crudo_2)
-        ESTADISTICAS["recuperados_con_reintento"] += 1
-        return veredicto.model_dump()
-    except VeredictoInvalido as fallo:
-        print(f"    [validacion] el reintento tampoco cumplio: {fallo.motivo}")
-    except Exception as e:  # noqa: BLE001 -- falla de red o de la API
-        print(f"    [validacion] el reintento fallo por {type(e).__name__}")
+    _volcar_uso(uso)
+    if _contar_reintentos(resultado.all_messages()) == 0:
+        ESTADISTICAS["validos_primer_intento"] += 1          # camino 1
+    else:
+        ESTADISTICAS["recuperados_con_reintento"] += 1       # camino 2
 
-    # --- Respaldo ----------------------------------------------------------
-    ESTADISTICAS["fallback_tras_reintento"] += 1
-    return _veredicto_de_respaldo(job, "respuesta del modelo invalida")
+    # Pasamos por Veredicto (que agrega llm_error=False) para que la forma de
+    # salida sea exactamente la misma que la del veredicto de respaldo.
+    return Veredicto(**resultado.output.model_dump()).model_dump()
 
 
 def _veredicto_de_respaldo(job: dict, motivo: str) -> dict:
@@ -394,7 +529,7 @@ def completar_descripciones(jobs: list[dict]) -> int:
     with ThreadPoolExecutor(max_workers=DESCRIPCION_MAX_PARALLEL) as pool:
         textos = list(pool.map(_traer, faltan))
     completadas = 0
-    for job, texto in zip(faltan, textos):
+    for job, texto in zip(faltan, textos, strict=True):
         if texto:
             job["description"] = texto
             completadas += 1
@@ -468,7 +603,7 @@ def rank_and_explain(
     veredictos = explain_many(cv_text, to_explain)
     print(f"[LLM] {len(to_explain)} ofertas en {_time.perf_counter() - t0:.1f}s")
     results = []
-    for job, verdict in zip(to_explain, veredictos):
+    for job, verdict in zip(to_explain, veredictos, strict=True):
         job.update(verdict)
         results.append(job)
 

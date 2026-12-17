@@ -1,12 +1,12 @@
 """
-test_explain_match.py — Tests del reintento y del respaldo en explain_match.
+test_explain_match.py — Tests del agente de la etapa 2 (explain_match).
 
-Prueba la LOGICA DE DECISION sin tocar la API de Groq: se reemplaza
-_pedir_veredicto_al_llm por una funcion falsa que devuelve respuestas
-preparadas. Asi se puede verificar los tres caminos posibles sin gastar
-tokens ni depender de internet.
+Desde el escalon 1 explain_match es un agente de Pydantic AI. Estos tests
+verifican que la migracion mantiene EXACTAMENTE el comportamiento del
+escalon 0, sin tocar la API de Groq (el modelo se reemplaza por uno falso,
+ver conftest.py).
 
-Los tres caminos:
+Los tres caminos de siempre:
   1. El modelo contesta bien de una            -> se devuelve y se cuenta.
   2. Contesta mal, se le avisa, corrige        -> se devuelve y se cuenta aparte.
   3. Contesta mal dos veces                    -> veredicto de respaldo.
@@ -14,94 +14,79 @@ Los tres caminos:
 
 from __future__ import annotations
 
-import os
-import sys
-
 import pytest
+from conftest import BUENA, MALA, TEXTO_SUELTO
+from pydantic_ai.messages import RetryPromptPart, ToolReturnPart, UserPromptPart
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-
-import esquemas  # noqa: E402
-import semantic_match as sm  # noqa: E402
-
-BUENA = '{"score": 75, "matches": ["Python"], "gaps": [], "explicacion": "Buen match."}'
-MALA = '{"score": 150, "explicacion": "Se paso de rango."}'
-NO_JSON = "Claro, aca va mi analisis del candidato..."
+import esquemas
+import semantic_match as sm
 
 OFERTA = {"title": "Analista de Datos Jr", "company": "Acme", "description": "SQL y Python",
           "similarity": 0.62}
 
 
-@pytest.fixture(autouse=True)
-def _sin_api(monkeypatch):
-    """Antes de cada test: contadores en cero y nada que llame a la API real."""
-    esquemas.reiniciar_estadisticas()
-    # _get_client() crearia un cliente de Groq y pediria la clave. No se usa
-    # para nada en estos tests porque tambien reemplazamos la llamada.
-    monkeypatch.setattr(sm, "_get_client", lambda: object())
-
-
-def _respuestas(monkeypatch, *secuencia: str):
-    """Hace que cada llamada al LLM devuelva el siguiente texto de la lista,
-    y anota cuantas veces se llamo (para verificar que el reintento ocurre
-    una sola vez y no en loop)."""
-    llamadas = {"n": 0}
-
-    def falso(_client, _mensajes):
-        i = llamadas["n"]
-        llamadas["n"] += 1
-        return secuencia[min(i, len(secuencia) - 1)]
-
-    monkeypatch.setattr(sm, "_pedir_veredicto_al_llm", falso)
-    return llamadas
-
-
-def test_camino_feliz(monkeypatch):
-    llamadas = _respuestas(monkeypatch, BUENA)
+def test_camino_feliz(llm):
+    falso = llm(BUENA)
     v = sm.explain_match("cv", dict(OFERTA))
     assert v["score"] == 75
-    assert llamadas["n"] == 1                      # no reintento al pedo
+    assert falso.llamadas == 1                      # no reintenta al pedo
     assert esquemas.ESTADISTICAS["validos_primer_intento"] == 1
 
 
-def test_se_recupera_con_el_reintento(monkeypatch):
+def test_se_recupera_con_el_reintento(llm):
     """La respuesta llega mal, se le dice al modelo que fallo, y la segunda
     sale bien. El usuario nunca se entera."""
-    llamadas = _respuestas(monkeypatch, MALA, BUENA)
+    falso = llm(MALA, BUENA)
     v = sm.explain_match("cv", dict(OFERTA))
     assert v["score"] == 75
-    assert llamadas["n"] == 2
+    assert falso.llamadas == 2
     assert esquemas.ESTADISTICAS["recuperados_con_reintento"] == 1
     assert esquemas.ESTADISTICAS["fallback_tras_reintento"] == 0
 
 
-def test_el_reintento_le_dice_al_modelo_que_fallo(monkeypatch):
-    """Verifica que el reintento no sea solo 'proba de nuevo': tiene que
-    incluir la respuesta anterior y el detalle del campo que fallo."""
-    vistos: list[list[dict]] = []
-
-    def falso(_client, mensajes):
-        vistos.append(mensajes)
-        return BUENA if len(vistos) > 1 else MALA
-
-    monkeypatch.setattr(sm, "_pedir_veredicto_al_llm", falso)
+def test_el_reintento_le_dice_al_modelo_que_fallo(llm):
+    """El reintento no es 'proba de nuevo': el segundo pedido tiene que
+    incluir el detalle del campo que fallo (lo arma Pydantic AI)."""
+    falso = llm(MALA, BUENA)
     sm.explain_match("cv", dict(OFERTA))
 
-    segundo_pedido = vistos[1]
-    assert segundo_pedido[-2]["role"] == "assistant"        # su propia respuesta
-    assert segundo_pedido[-2]["content"] == MALA
-    assert "score" in segundo_pedido[-1]["content"]         # que campo fallo
+    segundo_pedido = falso.pedidos[1]
+    avisos = [p for m in segundo_pedido for p in m.parts
+              if isinstance(p, (ToolReturnPart, RetryPromptPart))]
+    assert avisos, "el segundo pedido no trae el aviso del error"
+    assert "score" in str(avisos[-1].content)       # que campo fallo
 
 
-def test_dos_fallas_caen_al_respaldo(monkeypatch):
+def test_si_contesta_con_texto_se_le_pide_usar_la_herramienta(llm):
+    """Con ToolOutput el modelo tiene que llamar a final_result. Si contesta
+    texto suelto, Pydantic AI se lo hace notar: cuenta como reintento."""
+    falso = llm(TEXTO_SUELTO, BUENA)
+    v = sm.explain_match("cv", dict(OFERTA))
+    assert v["score"] == 75
+    assert falso.llamadas == 2
+    assert esquemas.ESTADISTICAS["recuperados_con_reintento"] == 1
+
+
+def test_dos_fallas_caen_al_respaldo(llm):
     """Si ni con la correccion sale bien, la busqueda NO se rompe: la oferta
     queda con el score de la etapa 1 (similarity 0.62 -> 62) y marcada."""
-    llamadas = _respuestas(monkeypatch, MALA, NO_JSON)
+    falso = llm(MALA, MALA, BUENA)
     v = sm.explain_match("cv", dict(OFERTA))
-    assert llamadas["n"] == 2                      # reintenta UNA vez, no en loop
+    assert falso.llamadas == 2                      # reintenta UNA vez, no en loop
     assert v["llm_error"] is True
     assert v["score"] == 62
     assert esquemas.ESTADISTICAS["fallback_tras_reintento"] == 1
+
+
+def test_un_error_de_red_sube_y_explain_many_lo_cubre(llm):
+    """Si se cae la API (no una respuesta invalida), explain_match deja subir
+    la excepcion -- igual que antes -- y explain_many pone el respaldo para
+    esa oferta sin cortar las demas."""
+    llm(ConnectionError("se cayo internet"))
+    with pytest.raises(ConnectionError):
+        sm.explain_match("cv", dict(OFERTA))
+    [v] = sm.explain_many("cv", [dict(OFERTA)])
+    assert v["llm_error"] is True and v["score"] == 62
 
 
 def test_el_respaldo_recorta_scores_imposibles():
@@ -111,11 +96,54 @@ def test_el_respaldo_recorta_scores_imposibles():
     assert sm._veredicto_de_respaldo({"similarity": -5}, "x")["score"] == 0
 
 
-def test_la_salida_siempre_tiene_la_misma_forma(monkeypatch):
-    """Lo mas importante del escalon: gane, se recupere o falle, lo que sale
-    de explain_match siempre tiene las mismas claves."""
+def test_la_salida_siempre_tiene_la_misma_forma(llm):
+    """Lo mas importante: gane, se recupere o falle, lo que sale de
+    explain_match siempre tiene las mismas claves que en el escalon 0."""
     esperado = {"score", "matches", "gaps", "explicacion", "llm_error"}
-    for secuencia in ([BUENA], [MALA, BUENA], [MALA, NO_JSON]):
+    for secuencia in ([BUENA], [MALA, BUENA], [MALA, MALA]):
         esquemas.reiniciar_estadisticas()
-        _respuestas(monkeypatch, *secuencia)
+        llm(*secuencia)
         assert set(sm.explain_match("cv", dict(OFERTA))) == esperado
+
+
+def test_el_modelo_no_ve_el_campo_llm_error(llm):
+    """llm_error lo pone nuestro codigo; si estuviera en el esquema que ve el
+    modelo (el de la herramienta final_result), este podria completarlo."""
+    vistos = {}
+
+    def mirar(mensajes, info):
+        vistos["esquema"] = info.output_tools[0].parameters_json_schema
+        return llm(BUENA)(mensajes, info)
+
+    from pydantic_ai.models.function import FunctionModel
+    sm._get_modelo = lambda: FunctionModel(mirar)  # monkeypatch ya lo restaura
+    sm.explain_match("cv", dict(OFERTA))
+    assert "llm_error" not in vistos["esquema"]["properties"]
+    assert "score" in vistos["esquema"]["properties"]
+
+
+def test_el_pedido_es_el_mismo_que_en_el_escalon_0(llm):
+    """La migracion no tiene que cambiar lo que lee el modelo: mismos
+    recortes (CV a 3000, descripcion a 1500) y mismo formato. Si esto
+    cambia, la comparacion de evals deja de medir solo la migracion."""
+    falso = llm(BUENA)
+    cv = "c" * 5000
+    oferta = {"title": "Dev", "company": "Acme", "description": "d" * 4000}
+    sm.explain_match(cv, oferta)
+
+    texto = next(p.content for m in falso.pedidos[0] for p in m.parts
+                 if isinstance(p, UserPromptPart))
+    esperado = (
+        f"CV:\n{'c' * 3000}\n\n"
+        f"OFERTA:\nTitulo: Dev\nEmpresa: Acme\nDescripcion: {'d' * 1500}"
+    )
+    assert texto == esperado
+
+
+def test_sin_descripcion_usa_el_titulo(llm):
+    """Como antes: si la oferta no trae descripcion, el modelo lee el titulo."""
+    falso = llm(BUENA)
+    sm.explain_match("cv", {"title": "Mozo", "description": ""})
+    texto = next(p.content for m in falso.pedidos[0] for p in m.parts
+                 if isinstance(p, UserPromptPart))
+    assert texto.endswith("Descripcion: Mozo")

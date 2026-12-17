@@ -40,3 +40,13 @@ resend>=2.5
 # Pydantic ya venia como dependencia indirecta de FastAPI, pero ahora lo
 # usamos directo para validar la salida del LLM, asi que se declara explicito.
 pydantic>=2.9
+
+# --- Agente de la etapa 2 (semantic_match.py, escalon 1) ---
+# "slim" con solo los proveedores que usamos (Groq y OpenAI-compatible): el
+# paquete completo `pydantic-ai` instala TODOS los proveedores y no entra
+# comodo en los 512 MB del servidor gratuito. Medido: importarlo suma ~28 MB.
+# Version fijada a la serie 2.82: la libreria saca versiones casi todas las
+# semanas, y el conteo de reintentos (_contar_reintentos) mira detalles
+# internos del historial que podrian cambiar. Para subir de version: cambiar
+# esto, correr pytest (tests/unit/test_explain_match.py lo cubre) y evals.
+pydantic-ai-slim[groq,openai]~=2.82.0

@@ -27,9 +27,17 @@ python_version = "3.11"
 # tiraria cientos de errores del codigo viejo (todo son dict sueltos), nadie
 # los miraria, y la herramienta perderia sentido. Se van sumando archivos a
 # esta lista a medida que se van tipando.
-files = ["esquemas.py", "sources/base.py"]
+files = ["esquemas.py", "sources/base.py", "semantic_match.py"]
 ignore_missing_imports = true   # no tenemos stubs de groq/cohere/supabase
 warn_unused_ignores = true
+
+# Codigo viejo que los archivos tipados IMPORTAN. mypy sigue los imports y
+# reportaria sus errores como si fueran nuestros; se silencian hasta que les
+# toque el turno de ser tipados (y ahi se sacan de esta lista).
+[[tool.mypy.overrides]]
+module = ["sources.computrabajo", "geo"]
+ignore_errors = true
+
 
 [tool.pytest.ini_options]
 # OJO: apunta a tests/unit, NO a tests/. Los tests viejos de tests/ son

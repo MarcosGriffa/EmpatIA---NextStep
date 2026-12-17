@@ -4,7 +4,7 @@ dataset sintético y guarda cada resultado crudo.
 
 Qué se usa del proyecto (sin modificarlo):
   - semantic_match.prefilter_by_embeddings  → etapa 1 (Cohere)
-  - semantic_match.explain_match            → etapa 2 (Groq)
+  - semantic_match.explain_match            → etapa 2 (agente de Pydantic AI sobre Groq)
   - EMBEDDING_TOP_K / EXPLAIN_TOP_N de pipeline.py (se leen del archivo,
     sin importarlo, para no arrastrar los scrapers)
 
@@ -103,7 +103,10 @@ class Medidor:
 
 
 def instrumentar(sm, medidor: Medidor):
-    orig_cohere, orig_groq = sm._get_cohere, sm._get_client
+    orig_cohere = sm._get_cohere
+    # Desde el escalon 1 el motor no tiene _get_client (usa Pydantic AI) y
+    # mide su propio gasto; el proxy de Groq queda solo para motores viejos.
+    orig_groq = getattr(sm, "_get_client", None)
 
     class CohereProxy:
         """Además de medir, cachea los vectores de las OFERTAS. Las 200
@@ -187,7 +190,8 @@ def instrumentar(sm, medidor: Medidor):
             return resp
 
     sm._get_cohere = lambda: CohereProxy(orig_cohere())
-    sm._get_client = lambda: GroqProxy(orig_groq())
+    if orig_groq is not None:
+        sm._get_client = lambda: GroqProxy(orig_groq())
 
 
 # ── Corrida ─────────────────────────────────────────────────────

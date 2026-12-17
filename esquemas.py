@@ -33,22 +33,40 @@ DECISIONES TOMADAS (08/12/2026)
 3. Permisivo con campos de más, estricto con los que faltan. Si el modelo
    agrega un "confianza" que nadie pidió, se ignora: romper por un campo de
    sobra sería frágil y no gana nada.
+
+QUÉ CAMBIÓ EN EL ESCALÓN 1 (17/12/2026)
+---------------------------------------
+- El parseo y el reintento hechos a mano (parsear_veredicto,
+  VeredictoInvalido) se sacaron: ahora los hace Pydantic AI, que usa
+  VeredictoLLM como contrato de salida. Las decisiones 2 y 3 siguen en pie.
+- Se agregó Oferta: el contrato de lo que devuelven los scrapers (decisión 1
+  cumplida: las ofertas se modelaron junto con la migración).
 """
 
 from __future__ import annotations
 
-import json
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class Veredicto(BaseModel):
-    """Lo que la etapa 2 (el LLM) tiene que devolver por cada oferta.
-
-    Es el mismo esquema que ya pide EXPLAIN_SYSTEM_PROMPT en el prompt; la
-    diferencia es que ahora, además de pedirlo, se verifica.
-    """
+# VeredictoLLM: lo que la etapa 2 (el LLM) tiene que devolver por cada oferta.
+#
+# Desde el escalon 1 (17/12/2026) es el `output_type` del agente de Pydantic AI
+# (ver semantic_match.py): Pydantic AI le muestra al modelo este esquema
+# --incluidas las `description` de cada campo, que funcionan como
+# instrucciones--, valida la respuesta contra el y, si no cumple, le devuelve
+# el error para que corrija.
+#
+# OJO con el docstring de la clase: Pydantic AI se lo MANDA AL MODELO como
+# descripcion de la herramienta final_result. Por eso es una frase corta
+# dirigida al modelo, y la documentacion para nosotros va en estos
+# comentarios (que no salen del archivo ni cuestan tokens).
+#
+# Esta separado de Veredicto (abajo) a proposito: el modelo solo tiene que ver
+# los campos que le toca completar. llm_error lo pone nuestro codigo.
+class VeredictoLLM(BaseModel):
+    """Tu veredicto sobre qué tan bien matchea el CV con la oferta."""
 
     # extra="ignore" es la decisión 3: un campo que no está declarado acá se
     # descarta en silencio en vez de hacer fallar la validación.
@@ -70,13 +88,25 @@ class Veredicto(BaseModel):
     # Decisión deliberada: el prompt pide "0 a 3" gaps, así que un modelo que
     # no encuentra ninguno y omite la clave NO está equivocado. Forzarlo a
     # mandar [] sería gastar un reintento (y una llamada paga) en nada.
-    matches: list[str] = Field(default_factory=list, description="Razones por las que sí matchea")
-    gaps: list[str] = Field(default_factory=list, description="Lo que pide la oferta y no está en el CV")
+    matches: list[str] = Field(
+        default_factory=list, description="2 a 4 razones concretas por las que sí matchea"
+    )
+    gaps: list[str] = Field(
+        default_factory=list, description="0 a 3 cosas que pide la oferta y no se ven en el CV"
+    )
 
     # Este sí es obligatorio y no puede venir vacío: es el texto que ve el
     # usuario en la tarjeta de resultados. Un veredicto sin explicación no
     # sirve para nada.
-    explicacion: str = Field(min_length=1)
+    explicacion: str = Field(
+        min_length=1,
+        description="1-2 frases en español, tono directo, explicando el veredicto",
+    )
+
+
+class Veredicto(VeredictoLLM):
+    """El veredicto tal como sale de semantic_match.explain_match: lo que
+    devolvio el modelo, mas la marca de si hubo que usar el respaldo."""
 
     # Lo pone _veredicto_de_respaldo() cuando el LLM no pudo contestar.
     # Se declara acá para que el veredicto de respaldo pase por el mismo
@@ -173,7 +203,6 @@ ESTADISTICAS: dict[str, int] = {
     "validos_primer_intento": 0,     # salió bien de una
     "recuperados_con_reintento": 0,  # falló, se le avisó al modelo, salió bien
     "fallback_tras_reintento": 0,    # falló dos veces -> veredicto de respaldo
-    "json_invalido": 0,              # ni siquiera era JSON
 }
 
 
@@ -195,77 +224,3 @@ def resumen_validacion() -> str:
         f"[validacion] {t} llamadas · {ok} ok de una ({ok / t:.0%}) · "
         f"{rec} recuperadas con reintento · {fb} cayeron al respaldo"
     )
-
-
-# ---------------------------------------------------------------------------
-# Parseo y mensajes de corrección
-# ---------------------------------------------------------------------------
-
-class VeredictoInvalido(Exception):
-    """El texto del modelo no se pudo convertir en un Veredicto válido.
-
-    Lleva adentro `instruccion`: el texto corto y concreto que se le manda al
-    modelo en el reintento para que se corrija.
-    """
-
-    def __init__(self, motivo: str, instruccion: str) -> None:
-        super().__init__(motivo)
-        self.motivo = motivo
-        self.instruccion = instruccion
-
-
-def _instruccion_desde_validation_error(error: ValidationError) -> str:
-    """Traduce el error de Pydantic a una instrucción para el modelo.
-
-    Pydantic devuelve, por cada problema, la ruta del campo y qué esperaba.
-    Eso es exactamente lo que el modelo necesita escuchar para arreglarlo, así
-    que en vez de mandarle el error crudo (que es largo y tiene jerga de
-    Python) armamos una lista corta de frases en castellano.
-    """
-    partes: list[str] = []
-    for e in error.errors():
-        campo = ".".join(str(x) for x in e["loc"]) or "(raíz)"
-        partes.append(f"- '{campo}': {e['msg']}")
-    return (
-        "Tu respuesta anterior no cumplió el esquema pedido. Problemas:\n"
-        + "\n".join(partes)
-        + "\nDevolvé SOLO el JSON corregido, con el mismo esquema."
-    )
-
-
-def parsear_veredicto(crudo: str) -> Veredicto:
-    """Convierte el texto crudo del LLM en un Veredicto validado.
-
-    Lanza VeredictoInvalido si no se puede. Quien lo llame decide si
-    reintenta o si cae al veredicto de respaldo — acá no se toma esa
-    decisión, sólo se valida.
-    """
-    try:
-        datos = json.loads(crudo)
-    except json.JSONDecodeError as e:
-        ESTADISTICAS["json_invalido"] += 1
-        raise VeredictoInvalido(
-            f"la respuesta no es JSON válido ({e})",
-            "Tu respuesta anterior no era JSON válido. Devolvé SOLO un objeto "
-            "JSON con las claves score, matches, gaps y explicacion.",
-        ) from e
-
-    # El modelo a veces devuelve una lista de un elemento en vez del objeto.
-    # Es un error tan común y tan barato de arreglar que lo desenvolvemos acá
-    # en vez de gastar un reintento en él.
-    if isinstance(datos, list) and len(datos) == 1 and isinstance(datos[0], dict):
-        datos = datos[0]
-
-    if not isinstance(datos, dict):
-        raise VeredictoInvalido(
-            f"el JSON es {type(datos).__name__}, no un objeto",
-            "Devolvé un objeto JSON (con llaves { }), no una lista ni un valor suelto.",
-        )
-
-    try:
-        return Veredicto.model_validate(datos)
-    except ValidationError as e:
-        raise VeredictoInvalido(
-            f"no cumple el contrato: {e.error_count()} problema(s)",
-            _instruccion_desde_validation_error(e),
-        ) from e
