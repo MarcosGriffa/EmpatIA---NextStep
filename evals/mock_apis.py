@@ -71,10 +71,11 @@ class FakeGroq:
 def modelo_simulado():
     """El mismo LLM falso que FakeGroq, pero con la forma que espera Pydantic
     AI: un FunctionModel que, en vez de llamar a una API, ejecuta una funcion
-    nuestra. La funcion arma la respuesta "llamando" a la herramienta
-    final_result con el veredicto como argumentos, que es exactamente lo que
-    hace el modelo real (ver semantic_match._AGENTE)."""
-    from pydantic_ai.messages import ModelResponse, ToolCallPart, UserPromptPart
+    nuestra. La funcion arma la respuesta igual que el modelo real: si el
+    agente espera una herramienta (LLM_OUTPUT_MODE=tool), la "llama" con el
+    veredicto como argumentos; si espera JSON (native), lo devuelve como texto
+    (ver semantic_match._crear_agente)."""
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, UserPromptPart
     from pydantic_ai.models.function import AgentInfo, FunctionModel
     from pydantic_ai.usage import RequestUsage
 
@@ -88,11 +89,14 @@ def modelo_simulado():
                 if isinstance(parte, UserPromptPart) and isinstance(parte.content, str):
                     pedido = parte.content
         r = falso.create(model="mock", messages=[{"content": pedido}])
-        args = json.loads(r.choices[0].message.content)
+        texto = r.choices[0].message.content
+        uso = RequestUsage(input_tokens=r.usage.prompt_tokens,
+                           output_tokens=r.usage.completion_tokens)
+        if not info.output_tools:                      # modo native: JSON como texto
+            return ModelResponse(parts=[TextPart(texto)], usage=uso)
         return ModelResponse(
-            parts=[ToolCallPart(tool_name=info.output_tools[0].name, args=args)],
-            usage=RequestUsage(input_tokens=r.usage.prompt_tokens,
-                               output_tokens=r.usage.completion_tokens),
+            parts=[ToolCallPart(tool_name=info.output_tools[0].name, args=json.loads(texto))],
+            usage=uso,
         )
 
     return FunctionModel(responder)

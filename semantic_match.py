@@ -28,7 +28,7 @@ from __future__ import annotations
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import cast
+from typing import Any, cast
 
 # Pydantic AI, al importarse, imprime un cartel de bienvenida y una vez por
 # dia consulta internet para ver si hay version nueva. En un servidor ninguna
@@ -40,7 +40,7 @@ os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 import numpy as np  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
-from pydantic_ai import Agent, ToolOutput  # noqa: E402
+from pydantic_ai import Agent, NativeOutput, ToolOutput  # noqa: E402
 from pydantic_ai.exceptions import UnexpectedModelBehavior  # noqa: E402
 from pydantic_ai.messages import (  # noqa: E402
     RetryFeedbackPart,
@@ -53,7 +53,13 @@ from pydantic_ai.usage import RunUsage  # noqa: E402
 # Contratos de datos (ver esquemas.py). Veredicto desde el 08/12/2026 (la
 # salida del LLM se valida antes de salir de este modulo); Oferta desde el
 # 17/12/2026 (la entrada al agente viaja tipada).
-from esquemas import ESTADISTICAS, Oferta, Veredicto, VeredictoLLM  # noqa: E402
+from esquemas import (  # noqa: E402
+    ESTADISTICAS,
+    Oferta,
+    Veredicto,
+    VeredictoLLM,
+    VeredictoLLMAnalisisPrimero,
+)
 
 load_dotenv()
 
@@ -337,10 +343,21 @@ Criterios:
   relacionado o desajuste fuerte de nivel; 0-29 otro rubro.
 
 Devolvé tu veredicto con estos campos:
-- score: número entero 0-100 — qué tan buen match es
+"""
+
+# El final del prompt: la lista de campos, en el MISMO orden en que el modelo
+# los va a escribir (ver LLM_ORDEN_CAMPOS mas abajo). Que el prompt y el
+# esquema digan el mismo orden evita mandarle instrucciones contradictorias.
+_CAMPOS_SCORE_PRIMERO = """- score: número entero 0-100 — qué tan buen match es
 - matches: 2 a 4 razones concretas por las que sí matchea
 - gaps: 0 a 3 cosas que pide la oferta y no se ven en el CV
 - explicacion: 1-2 frases en español, tono directo, explicando el veredicto
+"""
+_CAMPOS_ANALISIS_PRIMERO = """- matches: 2 a 4 razones concretas por las que sí matchea
+- gaps: 0 a 3 cosas que pide la oferta y no se ven en el CV
+- explicacion: 1-2 frases en español, tono directo, explicando el veredicto
+- score: número entero 0-100 — qué tan buen match es. Decidilo al final,
+  a partir de lo que escribiste en los campos anteriores.
 """
 
 
@@ -355,25 +372,84 @@ def _extra_proveedor() -> dict:
     return {"extra_body": {"provider": {"order": [prov], "allow_fallbacks": True}}}
 
 
-# El agente en si. Se crea una sola vez y SIN modelo: el modelo se le pasa
-# en cada corrida (ver explain_match), asi cada hilo usa el suyo y los tests
-# pueden poner uno falso.
-#   output_type=VeredictoLLM -> la forma que tiene que tener la respuesta.
-#     Es Veredicto SIN el campo llm_error: ese lo pone nuestro codigo, y si
-#     estuviera en el esquema el modelo lo veria y podria completarlo.
-#   retries -> 1 reintento por respuesta invalida (y 1 por tool, para cuando
-#     haya tools).
-#   ToolOutput(..., name="final_result") -> ToolOutput es el modo que ya es
-#     el default; se escribe explicito para dejar a la vista la decision y
-#     para fijar el nombre de la herramienta, que usa _contar_reintentos.
-#     El texto que ve el modelo al lado de la herramienta es el docstring de
-#     VeredictoLLM (ver el comentario en esquemas.py).
-_AGENTE: Agent[None, VeredictoLLM] = Agent(
-    output_type=ToolOutput(VeredictoLLM, name="final_result"),
-    instructions=EXPLAIN_SYSTEM_PROMPT,
-    retries={"output": 1, "tools": 1},
-    name="matcher",
-)
+# ---------------------------------------------------------------------------
+# Variantes de salida (experimento del 18/12/2026)
+# ---------------------------------------------------------------------------
+# La primera medicion del escalon 1 dio que, despues de migrar, el modelo es
+# ~5 pts mas generoso con las ofertas malas (P@5 bajo de 90 a 85). Para
+# encontrar la mejor configuracion, el agente se puede armar de 2 x 2 formas,
+# elegidas con variables de entorno. SIN las variables, el comportamiento es
+# exactamente el de antes (tool + score primero):
+#
+#   LLM_OUTPUT_MODE   = tool   (default) el modelo devuelve el veredicto
+#                                "llamando" a la herramienta final_result.
+#                     | native  el modelo devuelve un JSON que cumple el
+#                                esquema (response_format json_schema), como
+#                                el motor viejo pero validado por Pydantic AI.
+#   LLM_ORDEN_CAMPOS  = score_primero    (default) score, matches, gaps, explicacion
+#                     | analisis_primero matches, gaps, explicacion y score al
+#                                        final: el numero sale del analisis.
+#
+# (La tercera perilla, LLM_FRAMING, esta en _ajustes_del_modelo.)
+# Cuando las evals digan cual gana, se fija como default y esto se simplifica.
+_MODOS_SALIDA = ("tool", "native")
+_ORDENES = ("score_primero", "analisis_primero")
+
+
+def _config_salida() -> tuple[str, str]:
+    """Lee LLM_OUTPUT_MODE y LLM_ORDEN_CAMPOS. Un valor mal escrito corta con
+    un error claro en vez de caer en silencio al default (seria medir una
+    variante creyendo que es otra)."""
+    modo = os.getenv("LLM_OUTPUT_MODE", "tool").strip().lower()
+    orden = os.getenv("LLM_ORDEN_CAMPOS", "score_primero").strip().lower()
+    if modo not in _MODOS_SALIDA:
+        raise ValueError(f"LLM_OUTPUT_MODE={modo!r}: tiene que ser uno de {_MODOS_SALIDA}")
+    if orden not in _ORDENES:
+        raise ValueError(f"LLM_ORDEN_CAMPOS={orden!r}: tiene que ser uno de {_ORDENES}")
+    return modo, orden
+
+
+def _crear_agente(modo: str, orden: str) -> Agent[None, Any]:
+    """Arma el agente para una combinacion de modo y orden.
+
+    Se crea SIN modelo: el modelo se le pasa en cada corrida (ver
+    explain_match), asi cada hilo usa el suyo y los tests pueden poner uno
+    falso.
+      - output_type: la forma que tiene que tener la respuesta. Es Veredicto
+        SIN el campo llm_error: ese lo pone nuestro codigo, y si estuviera en
+        el esquema el modelo lo veria y podria completarlo.
+      - ToolOutput(..., name="final_result"): fija el nombre de la
+        herramienta, que usa _contar_reintentos. NativeOutput no usa
+        herramienta: el JSON viene en el texto de la respuesta.
+      - El texto que ve el modelo como descripcion es el docstring de la
+        clase del veredicto (ver el comentario en esquemas.py).
+      - retries: 1 reintento por respuesta invalida (y 1 por tool, para
+        cuando haya tools).
+    """
+    tipo: type = VeredictoLLM if orden == "score_primero" else VeredictoLLMAnalisisPrimero
+    campos = _CAMPOS_SCORE_PRIMERO if orden == "score_primero" else _CAMPOS_ANALISIS_PRIMERO
+    salida = (ToolOutput(tipo, name="final_result") if modo == "tool"
+              else NativeOutput(tipo, name="veredicto"))
+    return Agent(
+        output_type=salida,
+        instructions=EXPLAIN_SYSTEM_PROMPT + campos,
+        retries={"output": 1, "tools": 1},
+        name="matcher",
+    )
+
+
+# Un agente por combinacion, creado la primera vez que se pide. El candado
+# evita que dos hilos lo creen a la vez en el arranque de explain_many.
+_agentes: dict[tuple[str, str], Agent[None, Any]] = {}
+_agentes_candado = threading.Lock()
+
+
+def _get_agente() -> Agent[None, Any]:
+    clave = _config_salida()
+    with _agentes_candado:
+        if clave not in _agentes:
+            _agentes[clave] = _crear_agente(*clave)
+        return _agentes[clave]
 
 
 def _armar_pedido(cv_text: str, oferta: Oferta) -> str:
@@ -453,7 +529,7 @@ def explain_match(cv_text: str, job: dict) -> dict:
     # leyeramos de result.usage, en el camino 3 no habria result).
     uso = RunUsage()
     try:
-        resultado = _AGENTE.run_sync(
+        resultado = _get_agente().run_sync(
             _armar_pedido(cv_text, oferta),
             model=_get_modelo(),
             model_settings=_ajustes_del_modelo(),

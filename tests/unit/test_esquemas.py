@@ -127,3 +127,32 @@ def test_veredicto_de_respaldo_cumple_el_contrato():
 def test_resumen_sin_llamadas_no_rompe():
     reiniciar_estadisticas()
     assert "sin llamadas" in resumen_validacion()
+
+
+# ---------------------------------------------------------------------------
+# La variante con los campos en otro orden (18/12/2026)
+# ---------------------------------------------------------------------------
+
+_CASOS = [
+    VALIDO,
+    {"score": "80", "explicacion": "x"},
+    {"score": 150, "explicacion": "x"},
+    {"score": "ochenta", "explicacion": "x"},
+    {"score": 70, "explicacion": "   "},
+    {"score": 70, "matches": "texto", "explicacion": "x"},
+    {"score": 45, "explicacion": "ok", "confianza": "alta"},
+]
+
+
+@pytest.mark.parametrize("caso", _CASOS)
+def test_las_dos_variantes_aceptan_y_rechazan_lo_mismo(caso):
+    """Cambiar el orden de los campos no puede cambiar las reglas."""
+    from esquemas import VeredictoLLMAnalisisPrimero
+
+    def resultado(clase):
+        try:
+            return clase.model_validate(caso).model_dump()
+        except ValidationError:
+            return "rechazado"
+
+    assert resultado(VeredictoLLM) == resultado(VeredictoLLMAnalisisPrimero)

@@ -147,3 +147,64 @@ def test_sin_descripcion_usa_el_titulo(llm):
     texto = next(p.content for m in falso.pedidos[0] for p in m.parts
                  if isinstance(p, UserPromptPart))
     assert texto.endswith("Descripcion: Mozo")
+
+
+# ---------------------------------------------------------------------------
+# Variantes de salida (LLM_OUTPUT_MODE / LLM_ORDEN_CAMPOS, 18/12/2026)
+# ---------------------------------------------------------------------------
+
+def _esquema_que_ve_el_modelo(monkeypatch, llm) -> dict:
+    """Corre una oferta y devuelve el esquema de salida que recibio el modelo,
+    venga como herramienta (tool) o como formato de respuesta (native)."""
+    from pydantic_ai.models.function import FunctionModel
+
+    visto: dict = {}
+    falso = llm(BUENA)
+
+    def mirar(mensajes, info):
+        if info.output_tools:
+            visto["esquema"] = info.output_tools[0].parameters_json_schema
+        else:
+            visto["esquema"] = info.output_object.json_schema
+        return falso(mensajes, info)
+
+    monkeypatch.setattr(sm, "_get_modelo", lambda: FunctionModel(mirar))
+    sm.explain_match("cv", dict(OFERTA))
+    return visto["esquema"]
+
+
+def test_por_defecto_el_score_va_primero(monkeypatch, llm):
+    monkeypatch.delenv("LLM_ORDEN_CAMPOS", raising=False)
+    esquema = _esquema_que_ve_el_modelo(monkeypatch, llm)
+    assert list(esquema["properties"])[0] == "score"
+
+
+def test_analisis_primero_deja_el_score_al_final(monkeypatch, llm):
+    monkeypatch.setenv("LLM_ORDEN_CAMPOS", "analisis_primero")
+    esquema = _esquema_que_ve_el_modelo(monkeypatch, llm)
+    assert list(esquema["properties"]) == ["matches", "gaps", "explicacion", "score"]
+
+
+def test_modo_native_devuelve_lo_mismo(monkeypatch, llm):
+    """Con JSON nativo el modelo contesta texto en vez de llamar a una
+    herramienta, pero lo que sale de explain_match es identico."""
+    monkeypatch.setenv("LLM_OUTPUT_MODE", "native")
+    falso = llm(BUENA)
+    v = sm.explain_match("cv", dict(OFERTA))
+    assert v == {**BUENA, "llm_error": False}
+    assert falso.llamadas == 1
+
+
+def test_modo_native_tambien_reintenta_y_cuenta(monkeypatch, llm):
+    monkeypatch.setenv("LLM_OUTPUT_MODE", "native")
+    falso = llm(MALA, BUENA)
+    assert sm.explain_match("cv", dict(OFERTA))["score"] == 75
+    assert falso.llamadas == 2
+    assert esquemas.ESTADISTICAS["recuperados_con_reintento"] == 1
+
+
+def test_una_variante_mal_escrita_corta_con_error_claro(monkeypatch):
+    """Medir una variante creyendo que es otra seria peor que fallar."""
+    monkeypatch.setenv("LLM_OUTPUT_MODE", "nativ")
+    with pytest.raises(ValueError, match="LLM_OUTPUT_MODE"):
+        sm._config_salida()

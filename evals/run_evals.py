@@ -311,6 +311,11 @@ def main():
         "embedding_top_k": top_k, "explain_top_n": top_n, "show_top_n": show_n,
         "temperature": getattr(sm, "EXPLAIN_TEMPERATURE", 0.3),
         "reasoning_effort": getattr(sm, "EXPLAIN_REASONING_EFFORT", "medium (default)"),
+        # Variante de salida del agente (escalon 1, 18/12/2026). Queda en el
+        # meta para saber, mirando una carpeta de salida, que se midio.
+        "llm_output_mode": os.getenv("LLM_OUTPUT_MODE", "tool"),
+        "llm_orden_campos": os.getenv("LLM_ORDEN_CAMPOS", "score_primero"),
+        "llm_framing": os.getenv("LLM_FRAMING", "default de la libreria"),
         "llm_paralelo": args.paralelo or getattr(sm, "LLM_MAX_PARALLEL", 1),
         "n_cvs": len(cvs), "n_ofertas": len(ofertas),
         "fecha": time.strftime("%Y-%m-%d %H:%M"),

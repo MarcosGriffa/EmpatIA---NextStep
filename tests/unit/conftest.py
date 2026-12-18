@@ -11,6 +11,7 @@ sin gastar tokens.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -51,6 +52,10 @@ class LLMFalso:
         uso = RequestUsage(input_tokens=100, output_tokens=40)
         if isinstance(r, str):
             return ModelResponse(parts=[TextPart(r)], usage=uso)
+        if not info.output_tools:
+            # Variante LLM_OUTPUT_MODE=native: el agente espera el JSON como
+            # texto, no una llamada a herramienta.
+            return ModelResponse(parts=[TextPart(json.dumps(r))], usage=uso)
         return ModelResponse(
             parts=[ToolCallPart(tool_name=info.output_tools[0].name, args=r)], usage=uso
         )
