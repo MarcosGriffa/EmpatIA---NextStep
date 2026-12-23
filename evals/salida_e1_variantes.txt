@@ -1,0 +1,96 @@
+Comparacion de cada variante contra el motor viejo (salida_e1_antes) 
+
+===================== despues ===================== 
+ANTES:   LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+DESPUÉS: LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+
+Métrica                                               Antes    Después         Δ
+Relevantes que llegan al top 10 final (%)              93.6       94.2    0.6000  ✓
+nDCG@10 del resultado final (%)                        88.2       86.4      -1.8  ✗
+Precisión@5 (%)                                        90.0       85.0      -5.0  ✗
+Precisión@10 (%)                                       60.6       60.6    0.0000
+MRR (primera relevante)                              0.9690        1.0    0.0310  ✓
+Relevantes que el LLM nunca lee                         5.0        5.0       0.0
+Correlación score ↔ relevancia                       0.7860     0.7770   -0.0090  ✗
+Variación del score al repetir (pts)                    1.4        3.2       1.8  ✗
+Repeticiones con 10+ pts de diferencia (%)             10.0       16.7       6.7  ✗
+Costo por búsqueda (USD)                             0.0085     0.0090    0.0005  ✗
+Tiempo por búsqueda (ms)                           40,199.0   47,196.0   6,997.0  ✗
+Latencia p95 por oferta (ms)                       12,688.0   13,245.0     557.0  ✗
+Llamadas al modelo por oferta                           1.0        1.0       0.0
+
+===================== v1_sin_framing ===================== 
+ANTES:   LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+DESPUÉS: LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+
+Métrica                                               Antes    Después         Δ
+Relevantes que llegan al top 10 final (%)              93.6       94.2    0.6000  ✓
+nDCG@10 del resultado final (%)                        88.2       88.0   -0.2000  ✗
+Precisión@5 (%)                                        90.0       88.8      -1.2  ✗
+Precisión@10 (%)                                       60.6       60.6    0.0000
+MRR (primera relevante)                              0.9690        1.0    0.0310  ✓
+Relevantes que el LLM nunca lee                         5.0        5.0       0.0
+Correlación score ↔ relevancia                       0.7860     0.7780   -0.0080  ✗
+Variación del score al repetir (pts)                    1.4        2.3    0.9000  ✗
+Repeticiones con 10+ pts de diferencia (%)             10.0       10.0    0.0000
+Costo por búsqueda (USD)                             0.0085     0.0090    0.0005  ✗
+Tiempo por búsqueda (ms)                           40,199.0   24,344.0 -15,855.0  ✓
+Latencia p95 por oferta (ms)                       12,688.0    6,511.0  -6,177.0  ✓
+Llamadas al modelo por oferta                           1.0        1.0       0.0
+
+===================== v2_json_nativo ===================== 
+ANTES:   LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+DESPUÉS: LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+
+Métrica                                               Antes    Después         Δ
+Relevantes que llegan al top 10 final (%)              93.6       94.8       1.2  ✓
+nDCG@10 del resultado final (%)                        88.2       88.8    0.6000  ✓
+Precisión@5 (%)                                        90.0       88.8      -1.2  ✗
+Precisión@10 (%)                                       60.6       61.3    0.7000  ✓
+MRR (primera relevante)                              0.9690        1.0    0.0310  ✓
+Relevantes que el LLM nunca lee                         5.0        5.0       0.0
+Correlación score ↔ relevancia                       0.7860     0.7820   -0.0040  ✗
+Variación del score al repetir (pts)                    1.4        3.4       2.0  ✗
+Repeticiones con 10+ pts de diferencia (%)             10.0       20.0      10.0  ✗
+Costo por búsqueda (USD)                             0.0085     0.0089    0.0004  ✗
+Tiempo por búsqueda (ms)                           40,199.0   38,375.0  -1,824.0  ✓
+Latencia p95 por oferta (ms)                       12,688.0   11,090.0  -1,598.0  ✓
+Llamadas al modelo por oferta                           1.0        1.0       0.0
+
+===================== v3_analisis_primero ===================== 
+ANTES:   LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+DESPUÉS: LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+
+Métrica                                               Antes    Después         Δ
+Relevantes que llegan al top 10 final (%)              93.6       93.1   -0.5000  ✗
+nDCG@10 del resultado final (%)                        88.2       85.8      -2.4  ✗
+Precisión@5 (%)                                        90.0       86.2      -3.8  ✗
+Precisión@10 (%)                                       60.6       59.4      -1.2  ✗
+MRR (primera relevante)                              0.9690     0.9690    0.0000
+Relevantes que el LLM nunca lee                         5.0        5.0       0.0
+Correlación score ↔ relevancia                       0.7860     0.7420   -0.0440  ✗
+Variación del score al repetir (pts)                    1.4        4.8       3.4  ✗
+Repeticiones con 10+ pts de diferencia (%)             10.0       30.0      20.0  ✗
+Costo por búsqueda (USD)                             0.0085     0.0092    0.0007  ✗
+Tiempo por búsqueda (ms)                           40,199.0   38,262.0  -1,937.0  ✓
+Latencia p95 por oferta (ms)                       12,688.0   10,212.0  -2,476.0  ✓
+Llamadas al modelo por oferta                           1.0        1.0       0.0
+
+===================== v4_combinado ===================== 
+ANTES:   LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+DESPUÉS: LLM lee 30, muestra 10, temperature 0, razonamiento low, 6 en paralelo
+
+Métrica                                               Antes    Después         Δ
+Relevantes que llegan al top 10 final (%)              93.6       94.8       1.2  ✓
+nDCG@10 del resultado final (%)                        88.2       87.5   -0.7000  ✗
+Precisión@5 (%)                                        90.0       91.2       1.2  ✓
+Precisión@10 (%)                                       60.6       61.3    0.7000  ✓
+MRR (primera relevante)                              0.9690     0.9690    0.0000
+Relevantes que el LLM nunca lee                         5.0        5.0       0.0
+Correlación score ↔ relevancia                       0.7860     0.7870    0.0010  ✓
+Variación del score al repetir (pts)                    1.4        2.6       1.2  ✗
+Repeticiones con 10+ pts de diferencia (%)             10.0       13.3       3.3  ✗
+Costo por búsqueda (USD)                             0.0085     0.0091    0.0006  ✗
+Tiempo por búsqueda (ms)                           40,199.0   37,613.0  -2,586.0  ✓
+Latencia p95 por oferta (ms)                       12,688.0   10,389.0  -2,299.0  ✓
+Llamadas al modelo por oferta                           1.0        1.0       0.0

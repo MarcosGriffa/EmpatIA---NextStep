@@ -1,0 +1,14 @@
+﻿metrica,clave,antes,despues,delta,mejora
+Relevantes que llegan al top 10 final (%),recall10_final,93.6,94.2,0.6,True
+nDCG@10 del resultado final (%),ndcg10_final,88.2,86.4,-1.8,False
+Precisión@5 (%),p5_final,90.0,85.0,-5.0,False
+Precisión@10 (%),p10_final,60.6,60.6,0.0,
+MRR (primera relevante),mrr_final,0.969,1.0,0.031,True
+Relevantes que el LLM nunca lee,relevantes_no_leidas,5,5,0,
+Correlación score ↔ relevancia,spearman,0.786,0.777,-0.009,False
+Variación del score al repetir (pts),delta_promedio,1.4,3.2,1.8,False
+Repeticiones con 10+ pts de diferencia (%),pct_delta_10_o_mas,10.0,16.7,6.7,False
+Costo por búsqueda (USD),costo_por_busqueda_usd,0.00849,0.00902,0.0005,False
+Tiempo por búsqueda (ms),latencia_busqueda_ms_promedio,40199,47196,6997,False
+Latencia p95 por oferta (ms),latencia_llm_ms_p95,12688,13245,557,False
+Llamadas al modelo por oferta,requests_por_oferta,1,1,0,

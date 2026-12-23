@@ -1,0 +1,17 @@
+﻿cv_id,rubro,rol,seniority,orden_seniority,anios_experiencia,n_skills,seccion_skills
+CV001,Administración,Asistente Administrativo/a,jr,0,2,5,Sin sección de skills
+CV002,Administración,Analista Contable,sr,2,11,8,Sin sección de skills
+CV006,Gastronomía,Cocinero/a,sr,2,9,8,Sin sección de skills
+CV007,Gastronomía,Mozo/a,ssr,1,4,6,Sin sección de skills
+CV011,Industria,Técnico/a de Mantenimiento,ssr,1,4,6,Sin sección de skills
+CV012,Industria,Operario/a de Producción,jr,0,0,5,Con sección de skills
+CV016,Logística,Operario/a de Depósito,jr,0,2,5,Con sección de skills
+CV017,Logística,Chofer de Reparto,sr,2,8,8,Sin sección de skills
+CV021,Marketing,Community Manager,sr,2,7,8,Con sección de skills
+CV022,Marketing,Diseñador/a Gráfico/a,ssr,1,4,6,Con sección de skills
+CV026,Salud,Enfermero/a,ssr,1,4,6,Sin sección de skills
+CV027,Salud,Recepcionista / Administrativo/a de Salud,jr,0,0,5,Sin sección de skills
+CV031,Tecnología,Analista de Datos,jr,0,2,5,Con sección de skills
+CV032,Tecnología,Desarrollador/a Backend,sr,2,11,8,Sin sección de skills
+CV036,Ventas y atención,Vendedor/a de Salón,sr,2,8,8,Sin sección de skills
+CV037,Ventas y atención,Ejecutivo/a Comercial,ssr,1,3,6,Sin sección de skills
