@@ -313,8 +313,8 @@ def main():
         "reasoning_effort": getattr(sm, "EXPLAIN_REASONING_EFFORT", "medium (default)"),
         # Variante de salida del agente (escalon 1, 18/12/2026). Queda en el
         # meta para saber, mirando una carpeta de salida, que se midio.
-        "llm_output_mode": os.getenv("LLM_OUTPUT_MODE", "tool"),
-        "llm_orden_campos": os.getenv("LLM_ORDEN_CAMPOS", "score_primero"),
+        "llm_output_mode": os.getenv("LLM_OUTPUT_MODE", "native"),
+        "llm_prompt": os.getenv("LLM_PROMPT", "base"),
         "llm_framing": os.getenv("LLM_FRAMING", "default de la libreria"),
         "llm_paralelo": args.paralelo or getattr(sm, "LLM_MAX_PARALLEL", 1),
         "n_cvs": len(cvs), "n_ofertas": len(ofertas),

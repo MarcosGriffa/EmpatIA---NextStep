@@ -58,7 +58,6 @@ from esquemas import (  # noqa: E402
     Oferta,
     Veredicto,
     VeredictoLLM,
-    VeredictoLLMAnalisisPrimero,
 )
 
 load_dotenv()
@@ -342,22 +341,60 @@ Criterios:
   60-84 mismo puesto con faltantes o un nivel de diferencia; 30-59 puesto
   relacionado o desajuste fuerte de nivel; 0-29 otro rubro.
 
-Devolvé tu veredicto con estos campos:
 """
 
-# El final del prompt: la lista de campos, en el MISMO orden en que el modelo
-# los va a escribir (ver LLM_ORDEN_CAMPOS mas abajo). Que el prompt y el
-# esquema digan el mismo orden evita mandarle instrucciones contradictorias.
-_CAMPOS_SCORE_PRIMERO = """- score: número entero 0-100 — qué tan buen match es
+# ---------------------------------------------------------------------------
+# Bloques opcionales del prompt (escalon 1, 23/12/2026)
+# ---------------------------------------------------------------------------
+# Las mediciones mostraron que, despues de migrar, el modelo infla el score
+# de las ofertas que NO sirven (~17-20 pts a ofertas de otro rubro, contra
+# ~15 del motor viejo). Estos dos bloques atacan eso y se prenden con
+# LLM_PROMPT (ver _config_salida): se miden en evals antes de dejarlos fijos.
+
+# "estricto": reglas explicitas para los casos que hoy sobrepuntua.
+_REGLAS_ESTRICTAS = """Reglas para no inflar el score:
+- Las habilidades blandas o genéricas (atención al público, trabajo en
+  equipo, responsabilidad, proactividad, manejo de PC básico) NO cuentan
+  como match: casi cualquier CV y cualquier oferta las comparten.
+- Si el puesto de la oferta es de otra función u otro rubro, el score va
+  entre 0 y 20, aunque compartan habilidades blandas.
+- Si el puesto es relacionado pero no el mismo (comparte algunas tareas
+  concretas), el score no pasa de 59.
+- Si dudás entre dos rangos, elegí el más bajo.
+
+"""
+
+# "ejemplos": tres casos resueltos (inventados, no salen del dataset de
+# evals) que muestran la escala en la practica: mismo puesto, relacionado,
+# otro rubro con habilidades blandas en comun. Cuestan ~400 tokens de
+# entrada por llamada. Riesgo conocido: el modelo puede "copiar" los
+# puntajes de los ejemplos; por eso son de casos bien distintos entre si.
+_EJEMPLOS = """Ejemplos de cómo puntuar:
+
+1) CV: cocinero de línea, 3 años en parrilla, manejo de plancha y cámara
+   de frío. Oferta: "Cocinero/a para restaurante, experiencia en parrilla
+   excluyente". -> score 88: mismo puesto y nivel, cumple lo excluyente.
+
+2) CV: recepcionista de clínica, 2 años, agenda de turnos y atención
+   telefónica. Oferta: "Asistente administrativo/a con facturación y Excel
+   avanzado". -> score 45: comparte tareas administrativas, pero no muestra
+   facturación ni Excel avanzado, que son el centro del puesto.
+
+3) CV: vendedor de salón en tienda de ropa, atención al público, cierre de
+   caja. Oferta: "Operario/a de producción en planta alimenticia, turno
+   rotativo". -> score 12: otro rubro y otra función; lo único en común son
+   habilidades blandas, que no cuentan.
+
+"""
+
+# El final: la lista de campos de la respuesta, en el mismo orden que el
+# esquema (score primero; la variante "analisis primero" se probo el
+# 22/12/2026 y empeoro todo -- ver evals/salida_e1_reporte.md).
+_CAMPOS = """Devolvé tu veredicto con estos campos:
+- score: número entero 0-100 — qué tan buen match es
 - matches: 2 a 4 razones concretas por las que sí matchea
 - gaps: 0 a 3 cosas que pide la oferta y no se ven en el CV
 - explicacion: 1-2 frases en español, tono directo, explicando el veredicto
-"""
-_CAMPOS_ANALISIS_PRIMERO = """- matches: 2 a 4 razones concretas por las que sí matchea
-- gaps: 0 a 3 cosas que pide la oferta y no se ven en el CV
-- explicacion: 1-2 frases en español, tono directo, explicando el veredicto
-- score: número entero 0-100 — qué tan buen match es. Decidilo al final,
-  a partir de lo que escribiste en los campos anteriores.
 """
 
 
@@ -373,44 +410,55 @@ def _extra_proveedor() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Variantes de salida (experimento del 18/12/2026)
+# Configuracion del agente (escalon 1)
 # ---------------------------------------------------------------------------
-# La primera medicion del escalon 1 dio que, despues de migrar, el modelo es
-# ~5 pts mas generoso con las ofertas malas (P@5 bajo de 90 a 85). Para
-# encontrar la mejor configuracion, el agente se puede armar de 2 x 2 formas,
-# elegidas con variables de entorno. SIN las variables, el comportamiento es
-# exactamente el de antes (tool + score primero):
+# Dos perillas por variable de entorno. Los defaults son lo que se midio como
+# mejor; las otras opciones quedan para poder volver a medir.
 #
-#   LLM_OUTPUT_MODE   = tool   (default) el modelo devuelve el veredicto
-#                                "llamando" a la herramienta final_result.
-#                     | native  el modelo devuelve un JSON que cumple el
-#                                esquema (response_format json_schema), como
-#                                el motor viejo pero validado por Pydantic AI.
-#   LLM_ORDEN_CAMPOS  = score_primero    (default) score, matches, gaps, explicacion
-#                     | analisis_primero matches, gaps, explicacion y score al
-#                                        final: el numero sale del analisis.
+#   LLM_OUTPUT_MODE = native (default desde el 23/12/2026) el modelo devuelve
+#                             un JSON que cumple el esquema (response_format
+#                             json_schema) y Pydantic AI lo valida.
+#                   | tool    el modelo "llama" a una herramienta final_result.
+#     Medido el 22/12/2026 (evals/salida_e1_variantes.txt): con "tool" el
+#     modelo razona la mitad (15 vs 28 tokens) y le pone ~5 pts mas a las
+#     ofertas que no sirven. "native" recupera el razonamiento y la
+#     calibracion, y ademas lee ~140 tokens menos por llamada.
 #
-# (La tercera perilla, LLM_FRAMING, esta en _ajustes_del_modelo.)
-# Cuando las evals digan cual gana, se fija como default y esto se simplifica.
-_MODOS_SALIDA = ("tool", "native")
-_ORDENES = ("score_primero", "analisis_primero")
+#   LLM_PROMPT = base     (default) los criterios de siempre.
+#              | estricto base + _REGLAS_ESTRICTAS.
+#              | ejemplos base + _REGLAS_ESTRICTAS + _EJEMPLOS.
+#
+# (Otras perillas: EXPLAIN_REASONING_EFFORT mas arriba, LLM_FRAMING en
+# _ajustes_del_modelo.)
+_MODOS_SALIDA = ("native", "tool")
+_PROMPTS = ("base", "estricto", "ejemplos")
 
 
 def _config_salida() -> tuple[str, str]:
-    """Lee LLM_OUTPUT_MODE y LLM_ORDEN_CAMPOS. Un valor mal escrito corta con
-    un error claro en vez de caer en silencio al default (seria medir una
+    """Lee LLM_OUTPUT_MODE y LLM_PROMPT. Un valor mal escrito corta con un
+    error claro en vez de caer en silencio al default (seria medir una
     variante creyendo que es otra)."""
-    modo = os.getenv("LLM_OUTPUT_MODE", "tool").strip().lower()
-    orden = os.getenv("LLM_ORDEN_CAMPOS", "score_primero").strip().lower()
+    modo = os.getenv("LLM_OUTPUT_MODE", "native").strip().lower()
+    prompt = os.getenv("LLM_PROMPT", "base").strip().lower()
     if modo not in _MODOS_SALIDA:
         raise ValueError(f"LLM_OUTPUT_MODE={modo!r}: tiene que ser uno de {_MODOS_SALIDA}")
-    if orden not in _ORDENES:
-        raise ValueError(f"LLM_ORDEN_CAMPOS={orden!r}: tiene que ser uno de {_ORDENES}")
-    return modo, orden
+    if prompt not in _PROMPTS:
+        raise ValueError(f"LLM_PROMPT={prompt!r}: tiene que ser uno de {_PROMPTS}")
+    return modo, prompt
 
 
-def _crear_agente(modo: str, orden: str) -> Agent[None, Any]:
-    """Arma el agente para una combinacion de modo y orden.
+def _instrucciones(prompt: str) -> str:
+    """Arma el prompt de sistema: criterios + bloques opcionales + campos."""
+    texto = EXPLAIN_SYSTEM_PROMPT
+    if prompt in ("estricto", "ejemplos"):
+        texto += _REGLAS_ESTRICTAS
+    if prompt == "ejemplos":
+        texto += _EJEMPLOS
+    return texto + _CAMPOS
+
+
+def _crear_agente(modo: str, prompt: str) -> Agent[None, Any]:
+    """Arma el agente para una combinacion de modo de salida y prompt.
 
     Se crea SIN modelo: el modelo se le pasa en cada corrida (ver
     explain_match), asi cada hilo usa el suyo y los tests pueden poner uno
@@ -418,21 +466,19 @@ def _crear_agente(modo: str, orden: str) -> Agent[None, Any]:
       - output_type: la forma que tiene que tener la respuesta. Es Veredicto
         SIN el campo llm_error: ese lo pone nuestro codigo, y si estuviera en
         el esquema el modelo lo veria y podria completarlo.
-      - ToolOutput(..., name="final_result"): fija el nombre de la
-        herramienta, que usa _contar_reintentos. NativeOutput no usa
-        herramienta: el JSON viene en el texto de la respuesta.
-      - El texto que ve el modelo como descripcion es el docstring de la
-        clase del veredicto (ver el comentario en esquemas.py).
+      - NativeOutput: el JSON viene en el texto de la respuesta.
+        ToolOutput(..., name="final_result"): fija el nombre de la
+        herramienta, que usa _contar_reintentos.
+      - El texto que ve el modelo como descripcion es el docstring de
+        VeredictoLLM (ver el comentario en esquemas.py).
       - retries: 1 reintento por respuesta invalida (y 1 por tool, para
         cuando haya tools).
     """
-    tipo: type = VeredictoLLM if orden == "score_primero" else VeredictoLLMAnalisisPrimero
-    campos = _CAMPOS_SCORE_PRIMERO if orden == "score_primero" else _CAMPOS_ANALISIS_PRIMERO
-    salida = (ToolOutput(tipo, name="final_result") if modo == "tool"
-              else NativeOutput(tipo, name="veredicto"))
+    salida = (NativeOutput(VeredictoLLM, name="veredicto") if modo == "native"
+              else ToolOutput(VeredictoLLM, name="final_result"))
     return Agent(
         output_type=salida,
-        instructions=EXPLAIN_SYSTEM_PROMPT + campos,
+        instructions=_instrucciones(prompt),
         retries={"output": 1, "tools": 1},
         name="matcher",
     )

@@ -104,41 +104,6 @@ class VeredictoLLM(BaseModel):
     )
 
 
-# VeredictoLLMAnalisisPrimero: los MISMOS campos y reglas, en otro orden.
-#
-# Variante experimental (18/12/2026), se elige con LLM_ORDEN_CAMPOS en
-# semantic_match.py. Por que existe: el modelo escribe su respuesta en orden,
-# campo por campo. Con VeredictoLLM arranca por el score y despues lo
-# justifica; aca primero escribe matches, gaps y explicacion, y recien al
-# final pone el numero, que asi sale de un analisis ya escrito. En la
-# medicion del escalon 1 el modelo resulto ~5 pts mas generoso con ofertas
-# malas despues de migrar; esta variante ataca ese sintoma.
-#
-# Los campos se repiten (no se hereda) porque en Pydantic el orden de los
-# campos es el orden en que se declaran, y una subclase no puede reordenar
-# los de su padre. Los tests verifican que las dos clases aceptan y rechazan
-# exactamente lo mismo.
-class VeredictoLLMAnalisisPrimero(BaseModel):
-    """Tu veredicto sobre qué tan bien matchea el CV con la oferta."""
-
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
-
-    matches: list[str] = Field(
-        default_factory=list, description="2 a 4 razones concretas por las que sí matchea"
-    )
-    gaps: list[str] = Field(
-        default_factory=list, description="0 a 3 cosas que pide la oferta y no se ven en el CV"
-    )
-    explicacion: str = Field(
-        min_length=1,
-        description="1-2 frases en español, tono directo, explicando el veredicto",
-    )
-    score: int = Field(
-        ge=0, le=100,
-        description="Qué tan buen match es, 0 a 100. Decidilo DESPUÉS de los campos anteriores.",
-    )
-
-
 class Veredicto(VeredictoLLM):
     """El veredicto tal como sale de semantic_match.explain_match: lo que
     devolvio el modelo, mas la marca de si hubo que usar el respaldo."""
