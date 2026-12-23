@@ -33,12 +33,19 @@ from . import storage
 from .job_utils import make_job_id
 
 
-def run_full_pipeline(user_id: str, cv_path: str, filename: str, zona: str = "") -> dict:
-    """Corre CV → clasificación → búsqueda → matching, de punta a punta,
-    y devuelve todo lo que necesita el frontend.
+def run_full_pipeline(
+    user_id: str, cv_path: str, filename: str, zona: str = "",
+    zonas: list[str] | None = None,
+) -> dict:
+    """Corre todo el pipeline para un CV y guarda el resultado.
 
-    zona: lo que la persona eligió (opcional) en el <select> del formulario
-    de subida. Se usa como ubicación del candidato SOLO si el CV no la trae."""
+    zonas: los lugares que la persona eligio en el formulario de subida
+    (desde el 23/12/2026 puede elegir varios, ej. ["CABA", "Córdoba"]). Si
+    eligio alguno, MANDA sobre la ubicacion que figura en el CV: alguien que
+    vive en CABA pero quiere trabajar en Córdoba tiene que poder buscar ahi.
+    Si no eligio nada, se usa la del CV, como antes.
+    zona: el campo viejo de un solo lugar. Se sigue aceptando por si llega
+    un pedido de una version anterior de la web; se suma a zonas."""
 
     # Tiempos por etapa: quedan en los logs de Render para ver dónde se va
     # el tiempo de una búsqueda real (ver la línea "[tiempos]" al final).
@@ -47,13 +54,15 @@ def run_full_pipeline(user_id: str, cv_path: str, filename: str, zona: str = "")
     profile = classify_cv(cv_text)
     t["clasificar"] = time.perf_counter()
 
-    # Ubicación del candidato: primero la que sacó la IA del CV (ya
-    # normalizada a nivel ciudad en cv_profile.classify_cv), y si no hay, la
-    # que eligió a mano en el formulario. Puede quedar None → no se penaliza
-    # nada por cercanía (ver geo.proximity_score).
-    ubicacion_cand = profile.get("ubicacion") or geo.normalize_candidate_location(zona)
-    profile["ubicacion"] = ubicacion_cand
-    cand_location = geo.parse_location(ubicacion_cand) if ubicacion_cand else None
+    # Ubicación del candidato: primero lo que eligió en el formulario (uno o
+    # varios lugares); si no eligió nada, la que sacó la IA del CV (ya
+    # normalizada a nivel ciudad en cv_profile.classify_cv). Puede quedar
+    # vacía → no se penaliza nada por cercanía (ver geo.proximity_score).
+    # Las ofertas 100% remotas nunca se penalizan, haya o no ubicación.
+    profile["ubicacion"], profile["ubicacion_origen"] = geo.ubicacion_del_candidato(
+        profile.get("ubicacion"), [*(zonas or []), zona]
+    )
+    cand_locations = geo.parse_candidate_locations(profile.get("ubicacion"))
 
     # PRIVACIDAD: la dirección exacta (calle + altura + piso) es dato
     # personal de un tercero. Se borra del texto ANTES de persistirlo — el
@@ -79,7 +88,7 @@ def run_full_pipeline(user_id: str, cv_path: str, filename: str, zona: str = "")
             cv_text, jobs,
             embedding_top_k=EMBEDDING_TOP_K, explain_top_n=EXPLAIN_TOP_N,
             show_top_n=SHOW_TOP_N,
-            cand_location=cand_location,
+            cand_location=cand_locations or None,
         )
     else:
         results = []

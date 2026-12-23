@@ -697,7 +697,8 @@ def rank_and_explain(
     dejaban en el puesto 15 nunca llegaba al usuario. Las evals mostraron que
     eso pasaba con ~13% de las ofertas relevantes (ver evals/).
 
-    cand_location: un geo.Location (o None). Si viene, cada oferta se anota
+    cand_location: un geo.Location, una lista de ellos (la persona eligió
+    varios lugares: cuenta el más cercano), o None. Si viene, cada oferta se anota
     con la cercanía candidato↔oferta y el orden final usa el score YA
     ajustado por cercanía (score_final = score * factor_geo). El "score" del
     LLM queda intacto para mostrarlo y para BI; la penalización sólo aplica

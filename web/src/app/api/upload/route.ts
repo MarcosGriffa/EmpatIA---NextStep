@@ -33,8 +33,14 @@ export async function POST(request: NextRequest) {
   const filename = file instanceof File ? file.name : "cv.pdf";
   forward.append("file", file, filename);
 
-  // Zona elegida a mano (opcional). El backend sólo la usa si el CV no trae
-  // la ubicación. No es dato sensible a nivel dirección — es zona/ciudad.
+  // Lugares elegidos a mano (opcional, pueden ser varios). Si hay alguno, el
+  // backend los usa en lugar de la ubicación del CV. No es dato sensible a
+  // nivel dirección: son zonas o ciudades. Se reenvían uno por uno, igual
+  // que llegan. "zona" (uno solo) es el campo viejo: se sigue reenviando por
+  // si queda abierta una pestaña con la versión anterior de la página.
+  for (const z of incoming.getAll("zonas")) {
+    if (typeof z === "string" && z.trim()) forward.append("zonas", z.trim());
+  }
   const zona = incoming.get("zona");
   if (typeof zona === "string" && zona.trim()) {
     forward.append("zona", zona.trim());

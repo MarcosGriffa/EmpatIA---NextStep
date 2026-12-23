@@ -108,14 +108,17 @@ def health():
 def upload_and_match(
     file: UploadFile = File(...),
     zona: str = Form(""),
+    zonas: list[str] = Form(default_factory=list),
     user_id: str = Depends(get_verified_user_id),
 ):
     """Recibe un CV (PDF o .txt), corre todo el pipeline (clasificar → buscar
     → matchear) y devuelve los resultados. Puede tardar bastante (hay varias
     llamadas a IA y scraping de portales) — un minuto o dos es normal.
 
-    zona: opcional — la zona que la persona eligió en el formulario. Sólo se
-    usa como ubicación del candidato si el CV no la trae (ver api/matching.py).
+    zonas: opcional, uno o varios lugares que la persona eligió en el
+    formulario (el campo "zonas" se repite una vez por lugar). Si eligió
+    alguno, manda sobre la ubicación del CV (ver api/matching.py).
+    zona: el campo viejo de un solo lugar; se sigue aceptando.
 
     Fase 3: requiere sesión real (ver api/auth.py) — el user_id NUNCA se
     toma de lo que mande el cliente, se verifica del token."""
@@ -140,7 +143,7 @@ def upload_and_match(
         try:
             result = run_full_pipeline(
                 user_id=user_id, cv_path=str(dest_path),
-                filename=file.filename or safe_name, zona=zona,
+                filename=file.filename or safe_name, zona=zona, zonas=zonas,
             )
         except RuntimeError as e:
             # Típicamente: falta GROQ_API_KEY, o Groq no devolvió JSON válido.

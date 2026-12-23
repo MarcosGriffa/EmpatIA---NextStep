@@ -431,6 +431,18 @@ def proximity_score(
     if cand.zona and job.zona and cand.zona == job.zona:
         return _PROX_MISMA_ZONA
 
+    # Lugar elegido a nivel provincia en el interior (las opciones "Córdoba",
+    # "Mendoza", "Santa Fe", "Tucumán" del selector de la web). Quien elige
+    # "Córdoba" quiere trabajar en Córdoba: una oferta en esa provincia es
+    # "su zona", no "misma provincia" (que penalizaba un 35% a una oferta
+    # presencial en Córdoba capital). Se excluye Buenos Aires porque ahí
+    # tenemos zonas finas (CABA, GBA Norte/Oeste/Sur, La Plata) y la
+    # provincia es enorme. Agregado el 23/12/2026.
+    if (cand.provincia and cand.provincia == job.provincia
+            and not cand.localidad and not cand.zona
+            and cand.provincia != "Buenos Aires"):
+        return _PROX_MISMA_ZONA
+
     # Misma área metropolitana (AMBA): CABA + conurbano cuentan como un
     # mismo mercado laboral aunque crucen la General Paz. Evita castigar
     # "Vicente López (candidato) ↔ Palermo (oferta)" como si fuera otra
@@ -512,17 +524,73 @@ def _job_place_str(job: Location) -> str:
     return ""
 
 
-def annotate_job(job: dict, cand: Location | None) -> None:
+# ─────────────────────────────────────────────────────────────────────
+#  Varios lugares del candidato (23/12/2026)
+# ─────────────────────────────────────────────────────────────────────
+# Antes la persona elegia UNA zona, y solo se usaba si el CV no decia donde
+# vivia. Ahora puede elegir varias (ej. "CABA" y "Córdoba", porque se muda o
+# porque le da igual trabajar en cualquiera de las dos), y lo que elige
+# MANDA sobre el CV. Una oferta cuenta como cerca si esta cerca de
+# CUALQUIERA de los lugares elegidos: se toma el lugar mas cercano.
+#
+# Las ofertas 100% remotas siguen sin verse afectadas: proximity_score
+# devuelve None para ellas, asi que no se penalizan nunca.
+
+# Como se guardan varios lugares en un solo texto (profile["ubicacion"] es
+# un string en la base y en la web). " | " no aparece en nombres de lugares.
+SEPARADOR_LUGARES = " | "
+
+
+def parse_candidate_locations(valor: str | list[str] | None) -> list[Location]:
+    """Convierte lo que se guardo del candidato en una lista de Location.
+
+    Acepta:
+      - None / "" / []                         -> []
+      - "Vicente López, Buenos Aires"          -> [una]   (perfiles viejos)
+      - "CABA | Córdoba"                       -> [dos]   (varios lugares)
+      - ["CABA", "Córdoba"]                    -> [dos]
+    Descarta lo que no se pudo ubicar (no aporta nada para comparar)."""
+    if not valor:
+        return []
+    partes = valor if isinstance(valor, list) else str(valor).split(SEPARADOR_LUGARES.strip())
+    lugares = []
+    for parte in partes:
+        loc = parse_location(parte)
+        if not loc.is_unknown:
+            lugares.append(loc)
+    return lugares
+
+
+def _mas_cercano(
+    cands: list[Location], job: Location, modality: str
+) -> tuple[Location | None, float | None]:
+    """De los lugares del candidato, el que queda mas cerca de la oferta, y
+    su cercania. Si para ninguno aplica la cercania (oferta remota, sin
+    ubicacion, etc.), devuelve (primer lugar o None, None)."""
+    mejor: tuple[Location | None, float | None] = (cands[0] if cands else None, None)
+    for cand in cands:
+        prox = proximity_score(cand, job, modality)
+        if prox is not None and (mejor[1] is None or prox > mejor[1]):
+            mejor = (cand, prox)
+    return mejor
+
+
+def annotate_job(job: dict, cand: Location | list[Location] | None) -> None:
     """Agrega al dict de la oferta, in-place:
         proximity        float 0-1 | None
         proximity_label  str  (para el chip)
         factor_geo       float 0.5-1.0
         score_final      int  = round(score * factor_geo)   [score del LLM intacto]
     Si la oferta no tiene 'score' todavía, score_final queda = score.
+
+    cand puede ser un lugar o una lista (ver parse_candidate_locations): con
+    varios, cuenta el mas cercano a la oferta.
     """
     jloc = parse_location(job.get("location", ""))
     modality = job.get("modality") or ""
-    prox = proximity_score(cand, jloc, modality)
+    cands = cand if isinstance(cand, list) else ([cand] if cand is not None else [])
+    cand_elegido, prox = _mas_cercano(cands, jloc, modality)
+    cand = cand_elegido
     factor = factor_geo(prox, modality)
 
     job["proximity"] = prox
@@ -547,6 +615,36 @@ def sort_key_score_final(job: dict):
 # ─────────────────────────────────────────────────────────────────────
 #  Ubicación del candidato: normalización a nivel ciudad
 # ─────────────────────────────────────────────────────────────────────
+
+def normalize_candidate_locations(valores: list[str] | None) -> list[str]:
+    """Normaliza los lugares elegidos en la web (cada uno como
+    normalize_candidate_location), sin repetidos y sin vacios."""
+    vistos: list[str] = []
+    for v in valores or []:
+        norm = normalize_candidate_location(v)
+        if norm and norm not in vistos:
+            vistos.append(norm)
+    return vistos
+
+
+def ubicacion_del_candidato(
+    ubicacion_cv: str | None, elegidas: list[str] | None
+) -> tuple[str | None, str | None]:
+    """Decide que ubicacion usar para el candidato y de donde salio.
+
+    Regla (23/12/2026): lo que la persona eligio en la web MANDA sobre lo
+    que dice el CV. Alguien que vive en CABA pero quiere trabajar en Córdoba
+    tiene que poder buscar ahi; si no elige nada, se usa la del CV.
+
+    Devuelve (texto a guardar en profile["ubicacion"], origen), con origen
+    "elegida", "cv" o None si no hay ninguna."""
+    normalizadas = normalize_candidate_locations(elegidas)
+    if normalizadas:
+        return SEPARADOR_LUGARES.join(normalizadas), "elegida"
+    if ubicacion_cv:
+        return ubicacion_cv, "cv"
+    return None, None
+
 
 def normalize_candidate_location(raw: str | None) -> str | None:
     """Toma lo que dijo el CV (o el <select> de la web) y devuelve un string

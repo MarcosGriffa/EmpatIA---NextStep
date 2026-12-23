@@ -162,7 +162,11 @@ eq(geo.proximity_score(caba, job, "presencial"), 0.25, "CABA cand + Rosario pres
 eq(geo.factor_geo(0.25, "presencial"), 0.5, "factor: otra provincia presencial -> 0.5 (piso)")
 
 job = geo.parse_location("Gral. Deheza, Córdoba")
-eq(geo.proximity_score(cordoba, job, "presencial"), 0.5, "Córdoba cand + oferta Córdoba (otra loc) -> 0.5 misma provincia")
+# Cambio del 23/12/2026: si la persona eligio "Córdoba" (a nivel provincia,
+# como las opciones del interior del selector), una oferta en Córdoba es "su
+# zona" (0.8), no "misma provincia" (0.5) -- antes se penalizaba un 35% una
+# oferta presencial en Córdoba capital para quien vive en Córdoba.
+eq(geo.proximity_score(cordoba, job, "presencial"), 0.8, "Córdoba cand + oferta Córdoba (otra loc) -> 0.8 su zona")
 eq(geo.factor_geo(0.5, "presencial"), 0.65, "factor: misma provincia presencial -> 0.65")
 eq(geo.factor_geo(0.5, "hibrido"), 0.82, "factor: misma provincia híbrido -> 0.82 (más suave que presencial)")
 

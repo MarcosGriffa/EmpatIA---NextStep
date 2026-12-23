@@ -119,8 +119,9 @@ def procesar_usuario(user_id: str, admin_client) -> None:
     # Ubicación del candidato guardada en el perfil (CVs clasificados desde
     # la Fase de cercanía en adelante). Los perfiles viejos no la tienen →
     # cand_location = None → no se penaliza nada por cercanía.
-    ubic_guardada = perfil.get("ubicacion")
-    cand_location = geo.parse_location(ubic_guardada) if ubic_guardada else None
+    # Desde el 23/12/2026 puede ser más de un lugar ("CABA | Córdoba"):
+    # cuenta el más cercano a cada oferta (ver geo.parse_candidate_locations).
+    cand_location = geo.parse_candidate_locations(perfil.get("ubicacion")) or None
     explicadas = rank_and_explain(
         cv_text, candidatas_nuevas, embedding_top_k=EMBEDDING_TOP_K,
         explain_top_n=MAX_OFERTAS_NUEVAS_A_EXPLICAR, cand_location=cand_location,

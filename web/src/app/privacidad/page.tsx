@@ -49,8 +49,9 @@ export default function PrivacidadPage() {
                 </li>
                 <li>
                   <strong className="text-brown-title">Tu zona</strong> (ciudad o partido, por ejemplo
-                  &ldquo;Vicente López&rdquo; o &ldquo;CABA&rdquo;): la usamos para priorizar ofertas
-                  presenciales o híbridas cerca tuyo. La sacamos de tu CV o del menú opcional al subirlo;
+                  &ldquo;Vicente López&rdquo; o &ldquo;CABA&rdquo;, o varios lugares si elegís más de uno):
+                  la usamos para priorizar ofertas presenciales o híbridas cerca tuyo. La sacamos de los
+                  lugares que elegís al subir tu CV o, si no elegís ninguno, de tu CV;
                   guardamos sólo el nivel ciudad/partido, <strong className="text-brown-title">nunca la
                   dirección exacta</strong>. Si no la tenemos, no pasa nada — no se penaliza ninguna oferta.
                 </li>

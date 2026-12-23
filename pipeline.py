@@ -198,7 +198,7 @@ def run(cv_path: str):
         print("\n[!] No se encontraron ofertas. Revisá los [WARN]/[ERROR] de arriba.")
         return
 
-    cand_location = geo.parse_location(profile["ubicacion"]) if profile.get("ubicacion") else None
+    cand_location = geo.parse_candidate_locations(profile.get("ubicacion")) or None
     if cand_location is not None:
         print(f"Ubicación del candidato detectada: {profile['ubicacion']}")
 

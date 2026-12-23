@@ -26,7 +26,9 @@ create extension if not exists "pgcrypto"; -- para gen_random_uuid()
 --   api/matching.py antes de este insert. El matching corre sobre el texto
 --   completo en memoria; a la base va la versión sin dirección.
 -- profile.ubicacion: string a nivel ciudad/partido (ej. "Vicente López,
---   Buenos Aires") o null. Vive dentro del jsonb "profile", no en una
+--   Buenos Aires") o null. Desde el 23/12/2026 puede tener varios lugares
+--   separados por " | " (ej. "CABA | Córdoba") cuando la persona los elige
+--   en la web; profile.ubicacion_origen dice si salió del CV o se eligió. Vive dentro del jsonb "profile", no en una
 --   columna aparte — no requiere migración. Sólo se usa para priorizar
 --   ofertas presenciales/híbridas cercanas.
 create table if not exists cv_profiles (

@@ -5,11 +5,16 @@ import type { MatchRunResponse } from "./types";
 // de las cookies del pedido — ver web/src/lib/supabase/server.ts.
 
 /** Sube el CV y corre todo el pipeline. Puede tardar 1-2 minutos.
- * `zona` es opcional — sólo se usa si el CV no dice de dónde es la persona. */
-export async function uploadCvAndMatch(file: File, zona = ""): Promise<MatchRunResponse> {
+ * `zonas` es opcional: los lugares donde la persona quiere trabajar. Si
+ * eligió alguno, manda sobre lo que dice el CV. Cada lugar va como un campo
+ * "zonas" repetido, que el backend recibe como lista. */
+export async function uploadCvAndMatch(
+  file: File,
+  zonas: string[] = [],
+): Promise<MatchRunResponse> {
   const form = new FormData();
   form.append("file", file);
-  if (zona) form.append("zona", zona);
+  for (const z of zonas) form.append("zonas", z);
 
   const res = await fetch("/api/upload", { method: "POST", body: form });
   if (!res.ok) {
