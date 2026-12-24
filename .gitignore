@@ -53,3 +53,6 @@ job_scraping_fase1_v1.1.zip
 evals/salida_mock/
 # Evals: el cache de embeddings es grande y se regenera solo
 evals/salida*/cache_embeddings.json
+
+# Dataset real (avisos de mis reportes, descripciones rescatadas): privado, el repo es publico
+evals/datos_privados/
