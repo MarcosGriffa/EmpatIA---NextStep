@@ -26,6 +26,7 @@ no tienen descripción: sin texto no hay nada que comparar.
 
 Uso:
     python evals/preparar_dataset_real.py
+    python evals/preparar_dataset_real.py --sin-rescates   # sólo con Dataset_avisos.jsonl
 Salida: evals/datos_privados/{cvs.jsonl, ofertas.jsonl, etiquetas.csv}
 """
 
@@ -200,6 +201,15 @@ def main() -> None:
     inventario = json.loads((PRIV / "inventario.json").read_text(encoding="utf-8"))
     print("Rescates:")
     rescates = leer_rescates()
+    # Sin los textos rescatados el dataset queda en una fracción (25/12/2026:
+    # se corrió sin ellos y salieron 23 avisos en vez de ~190). Se frena
+    # antes de gastar llamadas, salvo que se pida a propósito.
+    if not rescates and "--sin-rescates" not in sys.argv:
+        sys.exit(
+            f"No hay ningún rescate_*.json con texto en {PRIV}.\n"
+            "Copialos ahí (el navegador los baja a Descargas) y volvé a correr.\n"
+            "Si de verdad querés seguir sin ellos: --sin-rescates"
+        )
     del_asistente = leer_dataset_asistente()
     print(f"Dataset del asistente diario: {len(del_asistente)} avisos")
 

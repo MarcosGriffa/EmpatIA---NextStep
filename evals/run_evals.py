@@ -352,6 +352,15 @@ def main():
 
     # ── Etapa 1 ──
     f1 = out / "etapa1.jsonl"
+    # Retomar sólo vale si el dataset es el mismo. Si cambiaron las ofertas
+    # (por ejemplo, se rearmó el dataset real con más avisos), la etapa 1
+    # guardada rankea otras ofertas y la corrida mezclaría dos datasets.
+    ids_actuales = {o["oferta_id"] for o in ofertas}
+    for r in leer_jsonl(f1):
+        if {oid for oid, _ in r["ranking"]} != ids_actuales:
+            print(f"[!] {out} tiene una corrida de OTRO dataset (cambiaron las ofertas).")
+            print("    Borrá esa carpeta (o usá otra con --salida) y volvé a correr.")
+            sys.exit(1)
     hechos1 = {r["cv_id"] for r in leer_jsonl(f1)}
     for i, cv in enumerate(cvs, 1):
         if cv["cv_id"] in hechos1:
