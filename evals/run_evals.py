@@ -28,6 +28,15 @@ Uso:
     python evals/run_evals.py                 # corrida real (necesita .env)
     python evals/run_evals.py --mock          # simulada, sin APIs (para probar)
     python evals/run_evals.py --cvs 10        # sólo los primeros 10 CVs
+
+Dataset real (escalón 2, avisos de los reportes del asistente; ver
+preparar_dataset_real.py):
+    python evals/run_evals.py --datos evals/datos_privados --todas
+  --datos  lee cvs/ofertas/etiquetas de esa carpeta en vez de evals/datos.
+           La salida va a <datos>/salida (privada, fuera de git) y las
+           métricas las calcula metricas_real.py.
+  --todas  además de las finalistas, el LLM lee TODAS las ofertas (como
+           what_if), para ver qué puntaje les pone a las descartadas.
 """
 
 from __future__ import annotations
@@ -263,9 +272,21 @@ def main():
     ap.add_argument("--motor", default="",
                     help="carpeta con otra versión de semantic_match.py + pipeline.py (ej. evals/motor_v1)")
     ap.add_argument("--salida", default="", help="carpeta de salida (default evals/salida o evals/salida_mock)")
+    ap.add_argument("--datos", default="",
+                    help="carpeta con cvs.jsonl, ofertas.jsonl y etiquetas.csv (default evals/datos, el sintético)")
+    ap.add_argument("--todas", action="store_true",
+                    help="el LLM lee todas las ofertas de cada CV, no sólo las finalistas (dataset real)")
     args = ap.parse_args()
 
-    out = Path(args.salida) if args.salida else HERE / ("salida_mock" if args.mock else "salida")
+    # Dataset: el sintético por default, o el real (--datos). Con el real, la
+    # salida queda adentro de esa misma carpeta para que no termine en git.
+    datos = Path(args.datos).resolve() if args.datos else DATA
+    if args.salida:
+        out = Path(args.salida)
+    elif args.datos:
+        out = datos / ("salida_mock" if args.mock else "salida")
+    else:
+        out = HERE / ("salida_mock" if args.mock else "salida")
     out.mkdir(parents=True, exist_ok=True)
     try:
         from dotenv import load_dotenv
@@ -273,12 +294,15 @@ def main():
     except ImportError:
         pass
 
-    if not (DATA / "cvs.jsonl").exists():
-        print("No está el dataset. Corré primero: python evals/generar_dataset.py")
+    if not (datos / "cvs.jsonl").exists():
+        if args.datos:
+            print(f"No está el dataset en {datos}. Corré primero: python evals/preparar_dataset_real.py")
+        else:
+            print("No está el dataset. Corré primero: python evals/generar_dataset.py")
         sys.exit(1)
 
-    cvs = leer_jsonl(DATA / "cvs.jsonl")
-    ofertas = leer_jsonl(DATA / "ofertas.jsonl")
+    cvs = leer_jsonl(datos / "cvs.jsonl")
+    ofertas = leer_jsonl(datos / "ofertas.jsonl")
     if args.cvs:
         cvs = cvs[: args.cvs]
     if args.por_rubro:
@@ -286,7 +310,7 @@ def main():
         cvs = seleccionar(cvs, args.por_rubro)
     etiquetas = {}
     import csv
-    with open(DATA / "etiquetas.csv", encoding="utf-8") as f:
+    with open(datos / "etiquetas.csv", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             etiquetas[(r["cv_id"], r["oferta_id"])] = int(r["relevancia"])
 
@@ -317,6 +341,7 @@ def main():
         "llm_prompt": os.getenv("LLM_PROMPT", "base"),
         "llm_framing": os.getenv("LLM_FRAMING", "default de la libreria"),
         "llm_paralelo": args.paralelo or getattr(sm, "LLM_MAX_PARALLEL", 1),
+        "datos": "real" if args.datos else "sintetico", "todas": args.todas,
         "n_cvs": len(cvs), "n_ofertas": len(ofertas),
         "fecha": time.strftime("%Y-%m-%d %H:%M"),
     }
@@ -357,6 +382,12 @@ def main():
         orden = [o for o, _ in etapa1[cv["cv_id"]]["ranking"]]
         for oid in orden[:top_n]:
             plan.append((cv["cv_id"], oid, "produccion", 0))
+        if args.todas:
+            # Dataset real: el LLM lee TODAS las demás también, para comparar
+            # su puntaje con la decisión que se tomó en cada aviso.
+            for oid in orden[top_n:]:
+                plan.append((cv["cv_id"], oid, "what_if", 0))
+            continue
         # what-if: las 20 siguientes a las que lee el LLM (producción no las ve)
         resto = orden[top_n:top_n + 20]
         rel = [o for o in resto if etiquetas[(cv["cv_id"], o)] >= 2]
@@ -441,6 +472,12 @@ def main():
         pass
     print("\nCorrida completa. Calculando métricas y armando el reporte...\n")
     import subprocess
+    if args.datos:
+        # El dataset real tiene otras etiquetas (no hay rubro/rol/trampas):
+        # sus métricas van aparte.
+        subprocess.run([sys.executable, str(HERE / "metricas_real.py"), "--salida", str(out),
+                        "--datos", str(datos)], check=True)
+        return
     extra = ["--mock"] if args.mock else []
     if args.por_rubro:
         extra += ["--por-rubro", str(args.por_rubro)]

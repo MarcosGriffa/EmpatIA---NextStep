@@ -38,6 +38,33 @@ el plan gratuito puede cortarse por el tope diario de tokens: lo hecho queda
 guardado y volver a correr el mismo comando retoma desde donde quedó. Para una
 prueba corta: `python evals/run_evals.py --cvs 10`.
 
+## Dataset real (escalón 2)
+
+Además del sintético, el motor se mide contra **avisos reales**: los que el
+asistente diario de búsqueda de empleo mostró, mandó o descartó, y las
+elecciones reales de Marcos. Ese dataset es privado (sale de una búsqueda
+laboral real) y vive en `evals/datos_privados/`, que está en `.gitignore`.
+
+1. `python evals/armar_dataset_real.py "<carpeta de Reportes>"` arma
+   `inventario.json`: cada aviso de los reportes con su decisión.
+2. Los textos completos de los avisos se rescatan del portal (con el
+   navegador logueado) y se dejan como `rescate_<portal>.json`. Desde el
+   25/12/2026 el asistente diario además guarda cada aviso completo en
+   `Dataset_avisos.jsonl`.
+3. `python evals/preparar_dataset_real.py` junta todo con el CV
+   (`CV_Marcos_Griffa.pdf`) y deja `cvs.jsonl`, `ofertas.jsonl` y
+   `etiquetas.csv` en el mismo formato que el sintético.
+4. `python evals/run_evals.py --datos evals/datos_privados --todas` corre el
+   motor; `--todas` hace que el LLM lea todos los avisos y no sólo las
+   finalistas. Las métricas las calcula `metricas_real.py`: ranking de lo que
+   vería la web, AUC de buenos contra descartados (separando las decisiones
+   de Marcos de las del asistente) y descartes por motivo. `correr_escalon2.bat`
+   hace los pasos 3 y 4 para el motor actual y el viejo.
+
+Etiquetas: 3 = Marcos lo eligió · 2 = el asistente se postuló o lo propuso ·
+1 = Marcos lo vio y pasó · 0 = el asistente lo descartó. Los freelance
+(Workana, Upwork) quedan afuera.
+
 ## Salidas (`evals/salida/`)
 
 | Archivo | Para qué |
